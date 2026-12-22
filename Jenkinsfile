@@ -11,6 +11,10 @@ pipeline {
         AWS_PROFILE        = 'ismaeel_sso_session'
         AWS_REGION         = 'eu-west-2'
         AWS_DEFAULT_REGION = 'eu-west-2'
+        // ~/.aws is mounted read-only into the Jenkins container, but the AWS tools must write
+        // (token cache). Each build uses a private writable copy: see 'Prepare AWS config'.
+        HOME               = "${WORKSPACE}/.ci-home"
+        PYTHONUSERBASE     = "${JENKINS_HOME}/.local"   // keeps pip --user packages findable after HOME moves
         TF_IN_AUTOMATION   = 'true'
         TF_INPUT           = '0'
         // terraform.tfvars is gitignored, so CI supplies the required variables itself.
@@ -94,13 +98,32 @@ pipeline {
             }
         }
 
+        stage('Prepare AWS config') {
+            steps {
+                sh '''
+                    set -e
+                    src="${JENKINS_HOME:-/var/jenkins_home}/.aws"
+                    mkdir -p "$HOME"
+                    rm -rf "$HOME/.aws"
+                    if [ -d "$src" ]; then
+                        cp -r "$src" "$HOME/.aws"
+                        chmod -R u+rwX "$HOME/.aws"
+                        echo "Copied AWS config to a writable location for this build"
+                    else
+                        echo "No AWS config found at $src. Mount your ~/.aws into the Jenkins container."
+                        exit 1
+                    fi
+                '''
+            }
+        }
+
         stage('AWS login check') {
             steps {
                 sh '''
                     aws sts get-caller-identity --profile "$AWS_PROFILE" --query Arn --output text || {
-                        echo "Profile $AWS_PROFILE is not configured for the Jenkins user, or its SSO session has expired."
-                        echo "Check ~/.aws/config exists for the user running Jenkins, then run:"
-                        echo "  aws sso login --profile $AWS_PROFILE --use-device-code"
+                        echo "AWS login failed for profile $AWS_PROFILE."
+                        echo "Most likely the SSO session on your own machine has expired."
+                        echo "On your machine run: aws sso login --profile $AWS_PROFILE   then re-run this build."
                         exit 1
                     }
                 '''
@@ -163,6 +186,9 @@ pipeline {
     post {
         success { echo 'Pipeline checks, deployment and smoke test passed.' }
         failure { echo 'Build failed. Check the stage that turned red.' }
-        always  { echo "Build #${env.BUILD_NUMBER} finished" }
+        always {
+            sh 'rm -rf "$WORKSPACE/.ci-home" || true'   // never leave credentials in the workspace
+            echo "Build #${env.BUILD_NUMBER} finished"
+        }
     }
 }
