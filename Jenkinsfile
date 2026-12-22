@@ -25,15 +25,46 @@ pipeline {
             }
         }
 
+        stage('Check tools') {
+            steps {
+                // Reports every missing tool at once instead of one per build.
+                sh '''
+                    missing=0
+                    for tool in git terraform aws python3; do
+                        if command -v "$tool" >/dev/null 2>&1; then
+                            echo "ok       $tool: $("$tool" --version 2>&1 | head -1)"
+                        else
+                            echo "MISSING  $tool"; missing=1
+                        fi
+                    done
+                    if python3 -m pip --version >/dev/null 2>&1; then
+                        echo "ok       pip"
+                    else
+                        echo "MISSING  pip for python3 (Debian: apt install python3-pip)"; missing=1
+                    fi
+                    exit $missing
+                '''
+            }
+        }
+
         stage('Set up Python') {
             steps {
+                // Prefer a virtual environment. If the agent has no python3-venv, install for the Jenkins user instead.
                 sh '''
                     set -e
-                    python3 -m venv .venv
-                    . .venv/bin/activate
-                    pip install --quiet --upgrade pip
-                    pip install --quiet -r requirements.txt
+                    if python3 -m venv .venv >/dev/null 2>&1; then
+                        .venv/bin/python -m pip install --quiet --upgrade pip
+                        .venv/bin/python -m pip install --quiet -r requirements.txt
+                        echo "Using virtual environment .venv"
+                    else
+                        rm -rf .venv
+                        echo "python3-venv not available; installing packages for the Jenkins user"
+                        python3 -m pip install --quiet --user --break-system-packages -r requirements.txt
+                    fi
                 '''
+                script {
+                    env.PY = fileExists('.venv/bin/python') ? "${env.WORKSPACE}/.venv/bin/python" : 'python3'
+                }
             }
         }
 
@@ -41,9 +72,8 @@ pipeline {
             steps {
                 sh '''
                     set -e
-                    . .venv/bin/activate
                     mkdir -p reports
-                    python -m pytest tests -v --junitxml=reports/junit.xml
+                    "$PY" -m pytest tests -v --junitxml=reports/junit.xml
                 '''
             }
             post {
@@ -68,8 +98,9 @@ pipeline {
             steps {
                 sh '''
                     aws sts get-caller-identity --profile "$AWS_PROFILE" --query Arn --output text || {
-                        echo "AWS SSO session missing or expired on this Jenkins agent."
-                        echo "Run: aws sso login --profile $AWS_PROFILE"
+                        echo "Profile $AWS_PROFILE is not configured for the Jenkins user, or its SSO session has expired."
+                        echo "Check ~/.aws/config exists for the user running Jenkins, then run:"
+                        echo "  aws sso login --profile $AWS_PROFILE --use-device-code"
                         exit 1
                     }
                 '''
@@ -86,7 +117,7 @@ pipeline {
                 script {
                     env.PLAN_SUMMARY = sh(
                         returnStdout: true,
-                        script: '. .venv/bin/activate && terraform show -json tfplan | python scripts/plan_summary.py'
+                        script: 'terraform show -json tfplan | "$PY" scripts/plan_summary.py'
                     ).trim()
                 }
                 echo env.PLAN_SUMMARY
@@ -121,8 +152,7 @@ pipeline {
                 // Runs the real pipeline and fails the build if it, or its data quality checks, fail.
                 sh '''
                     set -e
-                    . .venv/bin/activate
-                    python scripts/run_pipeline.py \
+                    "$PY" scripts/run_pipeline.py \
                         --state-machine-arn "$(terraform output -raw pipeline_arn)" \
                         --region "$AWS_REGION" --profile "$AWS_PROFILE"
                 '''
