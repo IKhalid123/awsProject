@@ -1,0 +1,31 @@
+{
+  "seed": 42,
+  "record_cap": 10000,
+  "records_per_table": {
+    "readings_batch": 8000,
+    "readings_stream": 1000,
+    "machines": 20,
+    "maintenance_schedule": 60,
+    "alert_thresholds": 6
+  },
+  "total_records": 9086,
+  "headroom": 914,
+  "under_cap": true,
+  "source_rows": 10000,
+  "source_failure_rate": 0.0339,
+  "sample_failure_rate": 0.0339,
+  "sample_failures": 305,
+  "stream_failures": 34,
+  "data_quality_notes": {
+    "mode_flag_but_no_failure": 17,
+    "failure_but_no_mode_flag": 9
+  },
+  "synthetic_fields": [
+    "machine_id",
+    "recorded_at",
+    "event_time",
+    "machines",
+    "maintenance_schedule",
+    "alert_thresholds"
+  ]
+}

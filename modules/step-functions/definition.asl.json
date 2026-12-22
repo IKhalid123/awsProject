@@ -1,0 +1,89 @@
+{
+  "Comment": "Curate sensor readings with Glue, refresh the catalogue, then notify",
+  "StartAt": "CurateReadings",
+  "States": {
+    "CurateReadings": {
+      "Type": "Task",
+      "Comment": "Runs the Glue job and waits for it. A failed data quality check fails the job, which fails this step.",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": { "JobName": "${job_name}" },
+      "ResultPath": "$.job",
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure" }],
+      "Next": "StartCuratedCrawler"
+    },
+    "StartCuratedCrawler": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:startCrawler",
+      "Parameters": { "Name": "${crawler_name}" },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": ["Glue.CrawlerRunningException"],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 3,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure" }],
+      "Next": "WaitForCrawler"
+    },
+    "WaitForCrawler": {
+      "Type": "Wait",
+      "Seconds": 20,
+      "Next": "GetCrawlerState"
+    },
+    "GetCrawlerState": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getCrawler",
+      "Parameters": { "Name": "${crawler_name}" },
+      "ResultPath": "$.crawler",
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure" }],
+      "Next": "IsCrawlerFinished"
+    },
+    "IsCrawlerFinished": {
+      "Type": "Choice",
+      "Choices": [
+        { "Variable": "$.crawler.Crawler.State", "StringEquals": "READY", "Next": "DidCrawlSucceed" }
+      ],
+      "Default": "WaitForCrawler"
+    },
+    "DidCrawlSucceed": {
+      "Type": "Choice",
+      "Choices": [
+        { "Variable": "$.crawler.Crawler.LastCrawl.Status", "StringEquals": "FAILED", "Next": "CrawlerFailed" }
+      ],
+      "Default": "NotifySuccess"
+    },
+    "CrawlerFailed": {
+      "Type": "Pass",
+      "Result": { "Error": "CrawlerFailed", "Cause": "The curated crawler finished with status FAILED" },
+      "ResultPath": "$.error",
+      "Next": "NotifyFailure"
+    },
+    "NotifySuccess": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Subject": "Predictive maintenance pipeline succeeded",
+        "Message.$": "States.Format('Curated data refreshed. Glue job state: {}, run time: {} seconds. Execution: {}', $.job.JobRunState, $.job.ExecutionTime, $$.Execution.Name)"
+      },
+      "End": true
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Subject": "Predictive maintenance pipeline FAILED",
+        "Message.$": "States.Format('Pipeline failed. Error: {}. Cause: {}. Execution: {}', $.error.Error, $.error.Cause, $$.Execution.Name)"
+      },
+      "Next": "PipelineFailed"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PipelineFailed",
+      "Cause": "A step failed. See the notification email and the execution history."
+    }
+  }
+}

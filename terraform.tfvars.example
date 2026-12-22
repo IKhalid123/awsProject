@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (which is gitignored) and fill in.
+sso_profile        = "ismaeel_sso_session"
+bucket_name        = "pm-pipeline-yourname-demo"
+notification_email = "you@example.com"
+project_name       = "predictive-maintenance"
+# Set once QuickSight is signed up and you have checked the role name in IAM:
+# quicksight_role_name = "aws-quicksight-service-role-v0"

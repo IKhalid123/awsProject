@@ -1,0 +1,23 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+plan.json
+terraform.tfvars
+# (do commit .terraform.lock.hcl so CI uses the same provider versions)
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.pytest_tmp/
+reports/
+
+# Editors and local files
+.idea/
+.DS_Store
+report.json
+run_*.json
+*.zip

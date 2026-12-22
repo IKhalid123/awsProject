@@ -1,0 +1,8 @@
+# Keep line endings consistent between Windows (PyCharm) and the Linux Jenkins agent.
+* text=auto
+*.tf text eol=lf
+*.py text eol=lf
+*.sql text eol=lf
+*.json text eol=lf
+Jenkinsfile text eol=lf
+*.sh text eol=lf

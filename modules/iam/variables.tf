@@ -1,0 +1,13 @@
+variable "project_name" { type = string }
+variable "account_id" { type = string }
+variable "region" { type = string }
+variable "bucket_arn" { type = string }
+variable "kms_key_arn" { type = string }
+variable "firehose_name" { type = string }
+variable "firehose_log_group" { type = string }
+variable "alerts_log_group" { type = string }
+variable "iot_error_log_group" { type = string }
+variable "metric_namespace" { type = string }
+variable "curate_job_arn" { type = string }
+variable "curated_crawler_arn" { type = string }
+variable "sns_topic_arn" { type = string }

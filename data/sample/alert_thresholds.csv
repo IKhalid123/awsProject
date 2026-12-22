@@ -1,0 +1,7 @@
+rule_id,description,condition,severity,basis
+TOOL_WEAR_HIGH,Tool wear at or above 200 minutes,tool_wear_min >= 200,warning,Observed in data
+TORQUE_HIGH,Torque above 60 Nm,torque_nm > 60,critical,Observed in data
+RPM_HIGH,Rotational speed above 2000 rpm,rotational_speed_rpm > 2000,warning,Observed in data
+HEAT_DISSIPATION,Small temperature gap with low speed,process_temp_k - air_temp_k < 8.6 AND rotational_speed_rpm < 1380,critical,"Dataset documentation, confirmed against data"
+POWER_OUT_OF_RANGE,Mechanical power below 3500 W or above 9000 W,torque_nm * rotational_speed_rpm * 2 * pi / 60 < 3500 OR > 9000,critical,"Dataset documentation, confirmed against data"
+OVERSTRAIN,Tool wear x torque above the limit for the quality tier,tool_wear_min * torque_nm > 11000 (L) / 12000 (M) / 13000 (H),critical,"Dataset documentation, confirmed against data"
