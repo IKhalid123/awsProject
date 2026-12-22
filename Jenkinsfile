@@ -8,9 +8,10 @@ pipeline {
     }
 
     triggers {
-        // Jenkins is not reachable from GitHub, so it checks for new commits instead.
-        // Takes effect after the first build that loads this file.
-        pollSCM('H/5 * * * *')
+        // Jenkins is not reachable from GitHub, so it checks for new commits instead:
+        // a push starts a build within about 2 minutes. Takes effect after the first build that loads this file.
+        // For instant builds, add githubPush() here once a webhook is set up (see the README).
+        pollSCM('H/2 * * * *')
     }
 
     parameters {
