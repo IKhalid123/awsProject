@@ -1,15 +1,15 @@
-"""Runs every Athena saved query on the job's real output using DuckDB."""
+"""Runs every gold model (SQL) on the silver job's real output using DuckDB."""
 from pathlib import Path
 
 import pytest
 
 duckdb = pytest.importorskip("duckdb")
 
-from test_curate import BUCKET, s3  # noqa: E402,F401  (fixture; also sets up sys.path)
-import curate_readings as cr  # noqa: E402
+from test_bronze_to_silver import BUCKET, s3  # noqa: E402,F401  (fixture; also sets up sys.path)
+import bronze_to_silver as cr  # noqa: E402
 
-QUERIES = sorted((Path(__file__).resolve().parents[1] / "modules" / "athena" / "queries").glob("*.sql"))
-DB = "predictive_maintenance_curated"
+QUERIES = sorted((Path(__file__).resolve().parents[1] / "gold_models").glob("*.sql"))
+DB = "predictive_maintenance_silver"
 
 
 def sql(path):
@@ -21,19 +21,19 @@ def sql(path):
 def con(s3, tmp_path):
     cr.run(s3, BUCKET)
     for key, body in s3.objects.items():
-        if key.startswith("curated/"):
+        if key.startswith("silver/"):
             target = tmp_path / key
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(body)
     c = duckdb.connect()
     c.execute(f"CREATE SCHEMA {DB}")
-    c.execute(f"CREATE VIEW {DB}.readings AS SELECT * FROM read_parquet('{tmp_path}/curated/readings/*/*.parquet', hive_partitioning=true)")
-    c.execute(f"CREATE VIEW {DB}.machines AS SELECT * FROM read_parquet('{tmp_path}/curated/machines/*.parquet')")
+    c.execute(f"CREATE VIEW {DB}.readings AS SELECT * FROM read_parquet('{tmp_path}/silver/readings/*/*.parquet', hive_partitioning=true)")
+    c.execute(f"CREATE VIEW {DB}.machines AS SELECT * FROM read_parquet('{tmp_path}/silver/machines/*.parquet')")
     return c
 
 
 def test_there_are_queries():
-    assert len(QUERIES) >= 7
+    assert len(QUERIES) >= 9
 
 
 @pytest.mark.parametrize("path", QUERIES, ids=lambda p: p.stem)
@@ -75,3 +75,10 @@ def test_every_table_reference_is_qualified():
         for match in re.finditer(r"\b(?:FROM|JOIN)\s+(\S+)", text):
             ref = match.group(1)
             assert ref in ("flagged", "rules") or ref.startswith("${database}."), f"{path.name}: unqualified {ref}"
+
+
+def test_machine_health_has_one_row_per_machine(con):
+    path = next(p for p in QUERIES if "machine_health" in p.name)
+    rows = con.execute(sql(path)).fetchall()
+    assert len(rows) == 20
+    assert sum(r[5] for r in rows) == sum(r[0] for r in con.execute(f"SELECT SUM(machine_failure) FROM {DB}.readings").fetchall())

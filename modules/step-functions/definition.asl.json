@@ -1,17 +1,17 @@
 {
-  "Comment": "Curate sensor readings with Glue, refresh the catalogue, then notify",
-  "StartAt": "CurateReadings",
+  "Comment": "Bronze to silver (Glue), refresh the silver catalogue, silver to gold (Glue + Athena CTAS), then notify",
+  "StartAt": "BronzeToSilver",
   "States": {
-    "CurateReadings": {
+    "BronzeToSilver": {
       "Type": "Task",
       "Comment": "Runs the Glue job and waits for it. A failed data quality check fails the job, which fails this step.",
       "Resource": "arn:aws:states:::glue:startJobRun.sync",
-      "Parameters": { "JobName": "${job_name}" },
+      "Parameters": { "JobName": "${bronze_to_silver_job}" },
       "ResultPath": "$.job",
       "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure" }],
-      "Next": "StartCuratedCrawler"
+      "Next": "StartSilverCrawler"
     },
-    "StartCuratedCrawler": {
+    "StartSilverCrawler": {
       "Type": "Task",
       "Resource": "arn:aws:states:::aws-sdk:glue:startCrawler",
       "Parameters": { "Name": "${crawler_name}" },
@@ -52,11 +52,20 @@
       "Choices": [
         { "Variable": "$.crawler.Crawler.LastCrawl.Status", "StringEquals": "FAILED", "Next": "CrawlerFailed" }
       ],
-      "Default": "NotifySuccess"
+      "Default": "SilverToGold"
+    },
+    "SilverToGold": {
+      "Type": "Task",
+      "Comment": "Rebuilds every gold table with Athena CTAS. A failed model fails the job.",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": { "JobName": "${silver_to_gold_job}" },
+      "ResultPath": "$.gold",
+      "Catch": [{ "ErrorEquals": ["States.ALL"], "ResultPath": "$.error", "Next": "NotifyFailure" }],
+      "Next": "NotifySuccess"
     },
     "CrawlerFailed": {
       "Type": "Pass",
-      "Result": { "Error": "CrawlerFailed", "Cause": "The curated crawler finished with status FAILED" },
+      "Result": { "Error": "CrawlerFailed", "Cause": "The silver crawler finished with status FAILED" },
       "ResultPath": "$.error",
       "Next": "NotifyFailure"
     },
@@ -66,7 +75,7 @@
       "Parameters": {
         "TopicArn": "${topic_arn}",
         "Subject": "Predictive maintenance pipeline succeeded",
-        "Message.$": "States.Format('Curated data refreshed. Glue job state: {}, run time: {} seconds. Execution: {}', $.job.JobRunState, $.job.ExecutionTime, $$.Execution.Name)"
+        "Message.$": "States.Format('Bronze, silver and gold refreshed. Bronze to silver: {} in {} seconds. Silver to gold: {} in {} seconds. Execution: {}', $.job.JobRunState, $.job.ExecutionTime, $.gold.JobRunState, $.gold.ExecutionTime, $$.Execution.Name)"
       },
       "End": true
     },

@@ -1,4 +1,4 @@
-# QuickSight reads through its own service role, which cannot use our KMS key
+# QuickSight reads the gold layer through its own service role, which cannot use our KMS key
 # or read our workgroup by default. This adds only what the dashboard needs.
 # The role is created by QuickSight itself, so we only attach to it, and only
 # if its name is supplied.
@@ -27,10 +27,10 @@ resource "aws_iam_role_policy" "quicksight" {
         Resource = var.bucket_arn
       },
       {
-        Sid      = "ReadCuratedData"
+        Sid      = "ReadGoldData"
         Effect   = "Allow"
         Action   = "s3:GetObject"
-        Resource = "${var.bucket_arn}/curated/*"
+        Resource = "${var.bucket_arn}/gold/*"
       },
       {
         Sid      = "AthenaResults"

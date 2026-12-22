@@ -17,7 +17,7 @@ resource "aws_kinesis_firehose_delivery_stream" "this" {
     bucket_arn = var.bucket_arn
 
     # Hive-style date partition (by arrival time) so Glue and Athena can prune.
-    prefix              = "raw/readings_stream/dt=!{timestamp:yyyy-MM-dd}/"
+    prefix              = "bronze/readings_stream/dt=!{timestamp:yyyy-MM-dd}/"
     error_output_prefix = "errors/readings_stream/!{firehose:error-output-type}/dt=!{timestamp:yyyy-MM-dd}/"
 
     buffering_size     = var.buffering_size

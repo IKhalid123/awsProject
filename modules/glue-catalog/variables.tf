@@ -3,23 +3,23 @@ variable "role_arn" { type = string }
 variable "bucket_name" { type = string }
 
 # One S3 target per table, so each folder becomes its own table.
-variable "raw_paths" {
+variable "bronze_paths" {
   type = list(string)
   default = [
-    "raw/readings_batch/",
-    "raw/readings_stream/",
-    "raw/reference/machines/",
-    "raw/reference/maintenance_schedule/",
-    "raw/reference/alert_thresholds/",
+    "bronze/readings_batch/",
+    "bronze/readings_stream/",
+    "bronze/reference/machines/",
+    "bronze/reference/maintenance_schedule/",
+    "bronze/reference/alert_thresholds/",
   ]
 }
 
-variable "curated_paths" {
+variable "silver_paths" {
   type = list(string)
   default = [
-    "curated/readings/",
-    "curated/machines/",
-    "curated/maintenance_schedule/",
-    "curated/alert_thresholds/",
+    "silver/readings/",
+    "silver/machines/",
+    "silver/maintenance_schedule/",
+    "silver/alert_thresholds/",
   ]
 }

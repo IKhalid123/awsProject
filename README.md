@@ -5,23 +5,25 @@ Streaming and batch pipeline on the AI4I 2020 dataset. See the project definitio
 ## What is built so far
 
 ```
-STREAM  replay.py -> IoT Core -+-> rule: every reading -> Firehose -> S3 raw/readings_stream/dt=.../
-                               +-> 6 alert rules -> CloudWatch Logs + metrics -> alarm -> SNS email
+INGEST (two ways in)
+  STREAM  replay.py -> IoT Core -+-> rule: every reading -> Firehose -> bronze/readings_stream/dt=.../
+                                 +-> 6 alert rules -> CloudWatch Logs + metrics -> alarm -> SNS email
+  BATCH   historical readings + reference tables (loaded by Terraform for now) -> bronze/
 
-BATCH   Terraform uploads readings_batch.csv + 3 reference tables -> S3 raw/
+BRONZE  data exactly as it arrived (CSV with original Kaggle headers, newline-delimited JSON, kept unchanged)
+   |  Glue Python shell job bronze_to_silver.py: reconcile schemas, drop replayed duplicates,
+   |  run data quality checks (errors stop the run; warnings are reported), write typed Parquet
+SILVER  clean, validated, typed Parquet, partitioned by event date            (silver/)
+   |  Glue Python shell job silver_to_gold.py: every SQL file in gold_models/ becomes a table
+   |  via Athena CTAS
+GOLD    business-ready tables for dashboards                                   (gold/)
+           failure rate by torque / tool wear / quality tier, alert rule effectiveness,
+           stream vs batch, data quality by source, machine health, daily volumes
 
-CURATE  Glue Python shell job (curate_readings.py)
-          reads raw batch CSV (original Kaggle headers) + raw stream JSON (device names)
-          -> reconciles schemas, drops replayed duplicates, runs data quality checks
-          -> writes typed Parquet to curated/ (partitioned by event_date)
-          -> writes a JSON quality report to quality/curate_readings/
-
-LIVE    CloudWatch dashboard (alerts per minute, readings, Firehose delay, latest alerts) fed by the stream
-
-QUERY   Glue crawlers -> Data Catalog (raw and curated databases) -> Athena workgroup + 7 saved queries
-
-ORCHESTRATE  Step Functions: curate job (waits) -> curated crawler (polls) -> SNS success or failure email
-             EventBridge schedule starts it daily at 06:00 UTC (disabled unless schedule_enabled = true)
+SERVE   Athena workgroup (cost-capped, KMS-encrypted results)  ->  QuickSight on gold tables
+LIVE    CloudWatch dashboard (alerts per minute, readings, Firehose delay, latest alerts)
+ORCHESTRATE  Step Functions: bronze_to_silver (waits) -> silver crawler (polls) -> silver_to_gold (waits)
+             -> SNS success or failure email.  EventBridge schedule: daily 06:00 UTC, off unless enabled.
 ```
 
 Always on: KMS key, S3 (TLS-only, public access blocked, versioned, lifecycle rules), scoped IAM, Firehose delivery alarm.
@@ -43,7 +45,7 @@ terraform apply tfplan
 
 ## Run the pipeline
 
-One click (Step Functions runs the curate job, then the curated crawler, then emails the result):
+One click (Step Functions runs bronze to silver, the silver crawler, silver to gold, then emails the result):
 
 ```
 terraform output -raw start_pipeline_command   # prints the command; run it
@@ -58,20 +60,20 @@ To run the daily schedule, set `schedule_enabled = true` in `terraform.tfvars` a
 Running the pieces by hand (each takes a minute or two; add `--region eu-west-2` if your default differs):
 
 ```
-aws glue start-crawler --name predictive-maintenance-raw-crawler --profile ismaeel_sso_session
-aws glue start-job-run --job-name predictive-maintenance-curate-readings --profile ismaeel_sso_session
-aws glue start-crawler --name predictive-maintenance-curated-crawler --profile ismaeel_sso_session
+aws glue start-job-run --job-name predictive-maintenance-bronze-to-silver --profile ismaeel_sso_session
+aws glue start-crawler --name predictive-maintenance-silver-crawler --profile ismaeel_sso_session
+aws glue start-job-run --job-name predictive-maintenance-silver-to-gold --profile ismaeel_sso_session
 ```
 
-The raw crawler is not part of the state machine: it only catalogues raw data for exploring in Athena.
+The bronze crawler is not part of the state machine: it only catalogues bronze data for exploring in Athena.
 
-**Expected job result** (after one full replay): 8,000 batch rows + 1,000 stream rows = 9,000 curated rows,
+**Expected job result** (after one full replay): 8,000 batch rows + 1,000 stream rows = 9,000 silver rows,
 0 duplicates removed (replaying twice would remove 1,000), status passed, and a `labels_consistent`
-warning for 26 rows (24 batch, 2 stream). The quality report is in `s3://<bucket>/quality/curate_readings/`.
+warning for 26 rows (24 batch, 2 stream). The quality reports are in `s3://<bucket>/quality/bronze_to_silver/` and `quality/silver_to_gold/`.
 
-**In Athena:** workgroup `predictive-maintenance-workgroup`, database `predictive_maintenance_curated`,
-then open Saved queries (the queries name the database themselves, so the editor's dropdown does not matter).
-Results from the local run on this data:
+**In Athena:** workgroup `predictive-maintenance-workgroup`, gold database `predictive_maintenance_gold`
+(nine tables) and silver database `predictive_maintenance_silver`. Each gold table has a saved query named `gold_<table>`.
+Results from the local run on this data (the gold tables hold these):
 
 - Failure rate for torque over 60 Nm is about 41%, against a baseline of 3.4%
 - Failure rate for tool wear of 200 minutes or more is about 16.5%
@@ -92,7 +94,7 @@ python scripts/replay.py --rate 4 --profile <sso_profile> --region eu-west-2 --e
 shorter than about 3 minutes shows only a spike. The "Latest alerts" table comes from the alerts log group.
 
 Why CloudWatch for the live view and QuickSight for analysis: CloudWatch shows metrics within a minute and
-refreshes by itself; QuickSight reads the curated tables (the stream arrives there when the pipeline runs) and
+refreshes by itself; QuickSight reads the gold tables (streamed readings reach them when the pipeline runs) and
 refreshes on a schedule. Different latency, different tool.
 
 ## Streaming demo
@@ -105,6 +107,56 @@ python scripts/check_landed.py --bucket <bucket> --profile <sso_profile>
 
 Expect 1,000 records, 34 failures, 20 machines. CloudWatch metric sums:
 TOOL_WEAR_HIGH 73, TORQUE_HIGH 21, RPM_HIGH 24, HEAT_DISSIPATION 11, POWER_OUT_OF_RANGE 9, OVERSTRAIN 10.
+
+## Check everything is working (go/no-go)
+
+```
+python scripts/verify_deployment.py --bucket <bucket> --profile <sso_profile>
+```
+
+Read-only. Checks the data in S3, the latest quality report, the silver and gold tables, a row count in Athena, the last
+Step Functions run, the IoT rules and Firehose, the alarms and dashboard, the confirmed email subscription, and the
+security claims (KMS encryption, public access blocked, key rotation). Prints OK, WARN or FAIL for each and exits 1
+if anything fails. Run it the morning of the presentation.
+
+## Medallion layers
+
+| Layer | Where | Contents | Built by |
+|---|---|---|---|
+| Bronze | `s3://<bucket>/bronze/`, database `..._bronze` | data exactly as it arrived, never edited | Firehose (stream), Terraform upload (batch) |
+| Silver | `silver/`, database `..._silver` | merged, de-duplicated, validated, typed Parquet | `bronze_to_silver.py` + silver crawler |
+| Gold | `gold/`, database `..._gold` | aggregated tables for dashboards | `silver_to_gold.py` (Athena CTAS) |
+
+To add a gold table, add a SQL file to `gold_models/` (a SELECT over `${database}.readings` and the other silver tables, named
+`NN_table_name.sql`). Terraform uploads it, the gold job builds it, and it gets a saved query. The same files are tested
+against the silver output in `tests/test_queries.py`.
+
+## Is Redshift the right fit?
+
+Not deployed. The data is 9,000 rows, Athena queries it serverlessly and charges per query, and Redshift adds a warehouse to
+run, secure and pay for. It would make sense when most of these are true:
+
+- hundreds of GB or more in gold, joined and aggregated repeatedly
+- many people querying at once, and dashboards that must answer in about a second
+- repeated heavy joins that benefit from distribution keys, materialized views or result caching
+- a need to share data between teams or accounts, or workload isolation
+
+If it were adopted, gold would stay in S3 as Parquet, Redshift Serverless would read it through Spectrum (or `COPY` it in),
+and QuickSight would point at Redshift instead of Athena. Nothing upstream would change. Check current Redshift Serverless
+pricing before quoting a cost.
+
+## Moving an existing deployment from the old layout (raw and curated)
+
+This restructure renames S3 prefixes, databases, crawlers and jobs, so the plan shows resources being replaced and
+Jenkins will stop at the approval step (it destroys things). Review, then approve. Afterwards:
+
+```
+aws s3 sync s3://<bucket>/raw/readings_stream s3://<bucket>/bronze/readings_stream    # keep the streamed data (or just replay again)
+aws s3 rm s3://<bucket>/raw/ --recursive
+aws s3 rm s3://<bucket>/curated/ --recursive
+```
+
+Then start the pipeline once so silver and gold are built.
 
 ## Tear down
 
@@ -129,8 +181,8 @@ What remains unproven is how AWS behaves:
 ## Known gaps
 
 - SNS topic is not KMS-encrypted (CloudWatch alarms cannot publish to topics using the AWS managed key)
-- The curate job does a full refresh each run. At scale this becomes overwrite-by-partition or incremental.
-- Firehose partitions by arrival time; the curated layer partitions by event time
+- Both jobs do a full refresh each run. At scale this becomes overwrite-by-partition or incremental.
+- Firehose partitions by arrival time; silver partitions by event time
 - Glue's AWS managed policy is broader than ideal; data access is scoped separately
 - The state machine has no CloudWatch logging (execution history in the console is the audit trail)
 - Glue Data Quality (managed DQDL rulesets) is not used. Checks run inside the job so they can gate the pipeline.
@@ -150,7 +202,7 @@ The `Jenkinsfile` runs on every push:
 | Terraform apply | applies the exact plan that was approved | `main` only |
 | Smoke test | runs the real Step Functions pipeline and fails the build if it, or its data quality checks, fail | `main` only |
 
-Builds start by themselves: Jenkins checks GitHub for new commits every 5 minutes (`pollSCM` in the Jenkinsfile; it
+Builds start by themselves: Jenkins checks GitHub for new commits every 2 minutes (`pollSCM` in the Jenkinsfile; it
 applies from the first build that loads the file). Unattended applies are limited to plans that destroy nothing.
 Expired SSO sessions are the usual reason an automatic build fails, at the 'AWS login check' stage.
 
@@ -184,7 +236,7 @@ production pipeline would use an IAM role or GitHub OIDC instead.
 2. New Item > **Pipeline** (or Multibranch Pipeline) > Pipeline script from SCM > Git > the repository URL >
    branch `main` > script path `Jenkinsfile`.
 3. Trigger: a GitHub webhook to `<jenkins url>/github-webhook/` if Jenkins is reachable from the internet,
-   otherwise **Poll SCM** with `H/5 * * * *`.
+   otherwise **Poll SCM** with `H/2 * * * *`.
 
 If `TF_VAR_bucket_name` in the `Jenkinsfile` differs from yours, change it. If you use QuickSight access,
 also add `TF_VAR_quicksight_role_name`.
@@ -194,4 +246,23 @@ also add `TF_VAR_quicksight_role_name`.
 - Same AWS account for every branch: a branch build only plans (read-only against shared state), it never applies
 - No security scanning (tfsec or Checkov would be the next addition)
 - Deploys with a person's SSO profile rather than a dedicated CI role
+
+### Optional, later: instant builds with a GitHub webhook and ngrok
+
+Not set up yet: builds currently start by polling (above). To switch, do the steps below, then add `githubPush()` to the
+`triggers` block in the Jenkinsfile (only after the GitHub plugin is confirmed installed, or the pipeline will not load).
+
+Jenkins runs on a private machine, so GitHub cannot call it directly. A tunnel (ngrok) gives it a public URL.
+This exposes Jenkins to the internet, and Jenkins holds a copy of your AWS config, so only do this with care:
+
+1. Jenkins must require login (Manage Jenkins > Security: no anonymous access) and use a strong admin password.
+2. Run the tunnel with basic auth in front of it if your ngrok version supports it, for example
+   `ngrok http 8080 --basic-auth "github:<long random password>"`.
+3. Confirm the **GitHub** plugin is installed (Manage Jenkins > Plugins > Installed), because `githubPush()` in the Jenkinsfile needs it.
+4. GitHub repository > Settings > Webhooks > Add webhook: Payload URL `https://<user>:<password>@<ngrok-domain>/github-webhook/`
+   (the trailing slash matters), content type `application/json`, event "Just the push event".
+5. Check Recent Deliveries shows a green tick (HTTP 200), then push a change and watch a build start.
+6. When finished: stop ngrok and delete the webhook.
+
+ngrok URLs change each time the tunnel restarts unless you reserve a domain, and a changed URL needs the webhook updated.
 

@@ -36,10 +36,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "data_lake" {
   depends_on = [aws_s3_bucket_versioning.data_lake]
 
   rule {
-    id     = "raw-to-infrequent-access"
+    id     = "bronze-to-infrequent-access"
     status = "Enabled"
     filter {
-      prefix = "raw/"
+      prefix = "bronze/"
     }
     transition {
       days          = 30

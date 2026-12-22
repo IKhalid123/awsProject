@@ -45,9 +45,10 @@ module "iam" {
   alerts_log_group    = local.alerts_log_group
   iot_error_log_group = local.iot_error_log_group
   metric_namespace    = local.metric_namespace
-  curate_job_arn      = module.curate_job.job_arn
-  curated_crawler_arn = module.glue_catalog.curated_crawler_arn
+  job_arns            = [module.bronze_to_silver_job.job_arn, module.silver_to_gold_job.job_arn]
+  silver_crawler_arn  = module.glue_catalog.silver_crawler_arn
   sns_topic_arn       = module.sns.topic_arn
+  athena_workgroup    = module.athena.workgroup_name
 }
 
 # ── Firehose: stream to S3 raw zone ──
@@ -81,7 +82,7 @@ module "monitoring" {
   firehose_name     = module.firehose.stream_name
 }
 
-# ── Glue Data Catalog: databases and crawlers ──
+# ── Glue Data Catalog: bronze, silver and gold databases, and the crawlers ──
 module "glue_catalog" {
   source       = "./modules/glue-catalog"
   project_name = var.project_name
@@ -89,32 +90,57 @@ module "glue_catalog" {
   bucket_name  = module.s3.bucket_name
 }
 
-# ── Glue ETL: merge, validate, write curated Parquet ──
-module "curate_job" {
+# ── Bronze to silver: merge, validate, write typed Parquet ──
+module "bronze_to_silver_job" {
   source          = "./modules/glue-job"
-  job_name        = "${var.project_name}-curate-readings"
-  script_filename = "curate_readings.py"
+  job_name        = "${var.project_name}-bronze-to-silver"
+  script_filename = "bronze_to_silver.py"
   role_arn        = module.iam.glue_role_arn
   bucket_name     = module.s3.bucket_name
 }
 
+# ── Silver to gold: each SQL file in gold_models/ becomes a gold table (Athena CTAS) ──
+locals {
+  gold_model_files = fileset("${path.root}/gold_models", "*.sql")
+  gold_tables      = [for f in local.gold_model_files : regex("^[0-9]*_?(.+)\\.sql$", f)[0]]
+}
+
+module "silver_to_gold_job" {
+  source          = "./modules/glue-job"
+  job_name        = "${var.project_name}-silver-to-gold"
+  script_filename = "silver_to_gold.py"
+  role_arn        = module.iam.glue_role_arn
+  bucket_name     = module.s3.bucket_name
+  timeout         = 15
+
+  extra_arguments = {
+    "--SILVER_DATABASE" = module.glue_catalog.silver_database
+    "--GOLD_DATABASE"   = module.glue_catalog.gold_database
+    "--WORKGROUP"       = module.athena.workgroup_name
+  }
+  extra_files = { for f in local.gold_model_files : "scripts/gold/${f}" => "${path.root}/gold_models/${f}" }
+}
+
 # ── Athena workgroup and saved queries ──
 module "athena" {
-  source      = "./modules/athena"
-  name        = "${var.project_name}-workgroup"
-  bucket_name = module.s3.bucket_name
-  kms_key_arn = module.kms.key_arn
-  database    = module.glue_catalog.curated_database
+  source          = "./modules/athena"
+  name            = "${var.project_name}-workgroup"
+  bucket_name     = module.s3.bucket_name
+  kms_key_arn     = module.kms.key_arn
+  silver_database = module.glue_catalog.silver_database
+  gold_database   = module.glue_catalog.gold_database
+  gold_tables     = local.gold_tables
 }
 
 # ── Step Functions: the pipeline in one click ──
 module "pipeline" {
-  source        = "./modules/step-functions"
-  name          = "${var.project_name}-pipeline"
-  role_arn      = module.iam.sfn_role_arn
-  job_name      = module.curate_job.job_name
-  crawler_name  = module.glue_catalog.curated_crawler_name
-  sns_topic_arn = module.sns.topic_arn
+  source               = "./modules/step-functions"
+  name                 = "${var.project_name}-pipeline"
+  role_arn             = module.iam.sfn_role_arn
+  bronze_to_silver_job = module.bronze_to_silver_job.job_name
+  silver_to_gold_job   = module.silver_to_gold_job.job_name
+  crawler_name         = module.glue_catalog.silver_crawler_name
+  sns_topic_arn        = module.sns.topic_arn
 }
 
 # ── EventBridge schedule (off unless enabled in tfvars) ──
@@ -125,7 +151,7 @@ module "schedule" {
   enabled           = var.schedule_enabled
 }
 
-# ── Optional: let the QuickSight service role read the curated data ──
+# ── Optional: let the QuickSight service role read the gold data ──
 module "quicksight_access" {
   source      = "./modules/quicksight-access"
   role_name   = var.quicksight_role_name
@@ -133,7 +159,7 @@ module "quicksight_access" {
   region      = var.region
   bucket_arn  = module.s3.bucket_arn
   kms_key_arn = module.kms.key_arn
-  database    = module.glue_catalog.curated_database
+  database    = module.glue_catalog.gold_database
   workgroup   = module.athena.workgroup_name
 }
 

@@ -11,7 +11,7 @@ import argparse
 import gzip
 import json
 
-PREFIX = "raw/readings_stream/"
+PREFIX = "bronze/readings_stream/"
 
 
 def summarise(blobs: list[bytes]) -> dict:

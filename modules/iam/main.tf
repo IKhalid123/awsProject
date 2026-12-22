@@ -33,7 +33,7 @@ resource "aws_iam_role_policy" "firehose" {
         Effect = "Allow"
         Action = ["s3:AbortMultipartUpload", "s3:GetObject", "s3:PutObject"]
         Resource = [
-          "${var.bucket_arn}/raw/readings_stream/*",
+          "${var.bucket_arn}/bronze/readings_stream/*",
           "${var.bucket_arn}/errors/readings_stream/*"
         ]
       },
@@ -99,7 +99,7 @@ resource "aws_iam_role_policy" "iot_rule" {
   })
 }
 
-# ── Glue role (ETL job and crawlers) ──
+# ── Glue role (both ETL jobs and the crawlers) ──
 # The AWS managed policy covers the Data Catalog and Glue's own logs (broad, but
 # standard for Glue). Access to our data is a separate, scoped policy.
 resource "aws_iam_role" "glue" {
@@ -132,16 +132,22 @@ resource "aws_iam_role_policy" "glue_data" {
         Resource = var.bucket_arn
       },
       {
-        Sid      = "ReadRawAndScripts"
+        Sid      = "ReadBronzeAndScripts"
         Effect   = "Allow"
         Action   = "s3:GetObject"
-        Resource = ["${var.bucket_arn}/raw/*", "${var.bucket_arn}/scripts/*"]
+        Resource = ["${var.bucket_arn}/bronze/*", "${var.bucket_arn}/scripts/*"]
       },
       {
-        Sid      = "WriteCuratedAndQuality"
+        Sid      = "ReadWriteSilverGoldQualityAndQueryResults"
         Effect   = "Allow"
-        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
-        Resource = ["${var.bucket_arn}/curated/*", "${var.bucket_arn}/quality/*"]
+        Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"]
+        Resource = [for p in ["silver", "gold", "quality", "athena-results"] : "${var.bucket_arn}/${p}/*"]
+      },
+      {
+        Sid      = "RunGoldQueriesInOurWorkgroup"
+        Effect   = "Allow"
+        Action   = ["athena:StartQueryExecution", "athena:StopQueryExecution", "athena:GetQueryExecution", "athena:GetQueryResults", "athena:GetWorkGroup"]
+        Resource = "arn:aws:athena:${var.region}:${var.account_id}:workgroup/${var.athena_workgroup}"
       },
       {
         Effect   = "Allow"
@@ -153,7 +159,7 @@ resource "aws_iam_role_policy" "glue_data" {
 }
 
 # ── Step Functions role ──
-# Can run and read one Glue job, start and read one crawler, and publish to one topic.
+# Can run and read the two Glue jobs, start and read one crawler, and publish to one topic.
 resource "aws_iam_role" "sfn" {
   name = "${var.project_name}-sfn-role"
   assume_role_policy = jsonencode({
@@ -176,12 +182,12 @@ resource "aws_iam_role_policy" "sfn" {
       {
         Effect   = "Allow"
         Action   = ["glue:StartJobRun", "glue:GetJobRun", "glue:GetJobRuns", "glue:BatchStopJobRun"]
-        Resource = var.curate_job_arn
+        Resource = var.job_arns
       },
       {
         Effect   = "Allow"
         Action   = ["glue:StartCrawler", "glue:GetCrawler"]
-        Resource = var.curated_crawler_arn
+        Resource = var.silver_crawler_arn
       },
       {
         Effect   = "Allow"

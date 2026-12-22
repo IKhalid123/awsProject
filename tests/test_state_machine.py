@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 PATH = Path(__file__).resolve().parents[1] / "modules" / "step-functions" / "definition.asl.json"
-VARS = {"${job_name}": "my-job", "${crawler_name}": "my-crawler", "${topic_arn}": "arn:aws:sns:eu-west-2:1:topic"}
+VARS = {"${bronze_to_silver_job}": "job-a", "${silver_to_gold_job}": "job-b", "${crawler_name}": "my-crawler",
+        "${topic_arn}": "arn:aws:sns:eu-west-2:1:topic"}
 
 
 @pytest.fixture(scope="module")
@@ -60,8 +61,18 @@ def test_every_task_that_can_fail_reports_failure(machine):
             assert any(c["Next"] == "NotifyFailure" for c in state["Catch"]), name
 
 
-def test_job_step_waits_for_the_job(machine):
-    assert machine["States"]["CurateReadings"]["Resource"].endswith("glue:startJobRun.sync")
+def test_both_job_steps_wait_for_their_job(machine):
+    for step, job in (("BronzeToSilver", "job-a"), ("SilverToGold", "job-b")):
+        assert machine["States"][step]["Resource"].endswith("glue:startJobRun.sync")
+        assert machine["States"][step]["Parameters"]["JobName"] == job
+
+
+def test_layers_run_in_medallion_order(machine):
+    s = machine["States"]
+    assert machine["StartAt"] == "BronzeToSilver"
+    assert s["BronzeToSilver"]["Next"] == "StartSilverCrawler"
+    assert s["DidCrawlSucceed"]["Default"] == "SilverToGold"
+    assert s["SilverToGold"]["Next"] == "NotifySuccess"
 
 
 def test_failure_path_ends_in_a_failed_execution(machine):

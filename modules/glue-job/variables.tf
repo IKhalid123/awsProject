@@ -20,3 +20,15 @@ variable "timeout" {
   type        = number
   default     = 10
 }
+
+variable "extra_arguments" {
+  description = "Additional job arguments, for example {\"--GOLD_DATABASE\" = \"x\"}"
+  type        = map(string)
+  default     = {}
+}
+
+variable "extra_files" {
+  description = "Extra files to upload next to the script: S3 key => local path"
+  type        = map(string)
+  default     = {}
+}

@@ -18,16 +18,22 @@ resource "aws_athena_workgroup" "this" {
   }
 }
 
-# One saved query per .sql file in queries/. They are the same files the
-# tests run against the job output, so what you demo is what was tested.
-# Tables are qualified with the database name, so they run whichever
-# database the console editor happens to have selected.
-resource "aws_athena_named_query" "saved" {
-  for_each = fileset("${path.module}/queries", "*.sql")
+# One saved query per gold table, plus a silver sanity check. Tables are qualified
+# with their database, so they run whichever database the console has selected.
+resource "aws_athena_named_query" "gold" {
+  for_each = toset(var.gold_tables)
 
-  name        = trimsuffix(each.value, ".sql")
+  name        = "gold_${each.value}"
   workgroup   = aws_athena_workgroup.this.id
-  database    = var.database
-  description = "Predictive maintenance demo query"
-  query       = templatefile("${path.module}/queries/${each.value}", { database = var.database })
+  database    = var.gold_database
+  description = "Gold table ${each.value}"
+  query       = "SELECT * FROM ${var.gold_database}.${each.value}"
+}
+
+resource "aws_athena_named_query" "silver_row_count" {
+  name        = "silver_row_count"
+  workgroup   = aws_athena_workgroup.this.id
+  database    = var.silver_database
+  description = "How many readings are in silver (expect 9000)"
+  query       = "SELECT source, COUNT(*) AS readings FROM ${var.silver_database}.readings GROUP BY source"
 }
