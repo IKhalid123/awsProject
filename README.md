@@ -20,7 +20,7 @@ GOLD    business-ready tables for dashboards                                   (
            failure rate by torque / tool wear / quality tier, alert rule effectiveness,
            stream vs batch, data quality by source, machine health, daily volumes
 
-SERVE   Athena workgroup (cost-capped, KMS-encrypted results)  ->  QuickSight on gold tables
+SERVE   Athena workgroup (scan-capped, results KMS-encrypted by default)  ->  QuickSight on gold tables
 LIVE    CloudWatch dashboard (alerts per minute, readings, Firehose delay, latest alerts)
 ORCHESTRATE  Step Functions: bronze_to_silver (waits) -> silver crawler (polls) -> silver_to_gold (waits)
              -> SNS success or failure email.  EventBridge schedule: daily 06:00 UTC, off unless enabled.
@@ -158,6 +158,19 @@ aws s3 rm s3://<bucket>/curated/ --recursive
 
 Then start the pipeline once so silver and gold are built.
 
+## Shutting down for the night
+
+Nothing in the stack starts by itself while the daily schedule is off (the default). To confirm, and to stop anything running:
+
+```
+python scripts/overnight_check.py --bucket <bucket> --profile <sso_profile>           # report only
+python scripts/overnight_check.py --bucket <bucket> --profile <sso_profile> --stop    # also stop running work
+```
+
+It exits 0 only when everything is idle. It cannot see Jenkins, a replay in a terminal, or QuickSight; the script
+prints reminders for those. A few things bill while idle even when nothing runs (the KMS key, the CloudWatch
+dashboard and alarms, stored data, a QuickSight subscription). Only `terraform destroy` removes those.
+
 ## Tear down
 
 ```
@@ -180,6 +193,9 @@ What remains unproven is how AWS behaves:
 
 ## Known gaps
 
+- The Athena workgroup does not enforce its settings (Athena refuses CTAS with a table location in an enforcing workgroup),
+  so a client could send query results to another location or skip encryption. A production setup would use a second,
+  enforced workgroup for analysts and keep this one for the pipeline.
 - SNS topic is not KMS-encrypted (CloudWatch alarms cannot publish to topics using the AWS managed key)
 - Both jobs do a full refresh each run. At scale this becomes overwrite-by-partition or incremental.
 - Firehose partitions by arrival time; silver partitions by event time
@@ -243,6 +259,9 @@ also add `TF_VAR_quicksight_role_name`.
 
 ### Known gaps
 
+- The Athena workgroup does not enforce its settings (Athena refuses CTAS with a table location in an enforcing workgroup),
+  so a client could send query results to another location or skip encryption. A production setup would use a second,
+  enforced workgroup for analysts and keep this one for the pipeline.
 - Same AWS account for every branch: a branch build only plans (read-only against shared state), it never applies
 - No security scanning (tfsec or Checkov would be the next addition)
 - Deploys with a person's SSO profile rather than a dedicated CI role

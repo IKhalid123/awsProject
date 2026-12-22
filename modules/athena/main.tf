@@ -3,7 +3,10 @@ resource "aws_athena_workgroup" "this" {
   force_destroy = true # demo only
 
   configuration {
-    enforce_workgroup_configuration    = true
+    # Not enforced: with enforcement on, Athena refuses CREATE TABLE AS SELECT with an explicit
+    # table location, which the gold build needs. The results location, encryption and scan limit
+    # below are still the defaults for every query. Clients could override the first two.
+    enforce_workgroup_configuration    = false
     publish_cloudwatch_metrics_enabled = true
     bytes_scanned_cutoff_per_query     = var.scan_limit_bytes
 
