@@ -7,6 +7,17 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '20'))
     }
 
+    triggers {
+        // Jenkins is not reachable from GitHub, so it checks for new commits instead.
+        // Takes effect after the first build that loads this file.
+        pollSCM('H/5 * * * *')
+    }
+
+    parameters {
+        booleanParam(name: 'REQUIRE_APPROVAL', defaultValue: false,
+                     description: 'Ask for approval before every apply. Off: plans that destroy nothing are applied automatically.')
+    }
+
     environment {
         AWS_PROFILE        = 'ismaeel_sso_session'
         AWS_REGION         = 'eu-west-2'
@@ -137,23 +148,27 @@ pipeline {
                     terraform init -input=false
                     terraform plan -input=false -out=tfplan
                 '''
+                sh 'terraform show -json tfplan > plan.json'
                 script {
-                    env.PLAN_SUMMARY = sh(
-                        returnStdout: true,
-                        script: 'terraform show -json tfplan | "$PY" scripts/plan_summary.py'
-                    ).trim()
+                    env.PLAN_SUMMARY = sh(returnStdout: true, script: '"$PY" scripts/plan_summary.py < plan.json').trim()
+                    env.DESTROY_COUNT = sh(returnStdout: true, script: '"$PY" scripts/plan_summary.py --destroys < plan.json').trim()
                 }
                 echo env.PLAN_SUMMARY
             }
         }
 
         stage('Approve') {
+            // Skipped (so the plan applies automatically) only when nothing is destroyed or replaced.
+            // Any destroy, or REQUIRE_APPROVAL, makes a person look at it first.
             when {
-                expression { return env.GIT_BRANCH in ['origin/main', 'main'] }
+                allOf {
+                    expression { return env.GIT_BRANCH in ['origin/main', 'main'] }
+                    expression { return env.DESTROY_COUNT != '0' || params.REQUIRE_APPROVAL }
+                }
             }
             steps {
                 timeout(time: 30, unit: 'MINUTES') {
-                    input message: "Apply this plan to AWS?\n\n${env.PLAN_SUMMARY}", ok: 'Apply'
+                    input message: "Apply this plan to AWS? It destroys or replaces ${env.DESTROY_COUNT} resource(s).\n\n${env.PLAN_SUMMARY}", ok: 'Apply'
                 }
             }
         }
@@ -187,7 +202,7 @@ pipeline {
         success { echo 'Pipeline checks, deployment and smoke test passed.' }
         failure { echo 'Build failed. Check the stage that turned red.' }
         always {
-            sh 'rm -rf "$WORKSPACE/.ci-home" || true'   // never leave credentials in the workspace
+            sh 'rm -rf "$WORKSPACE/.ci-home" "$WORKSPACE/plan.json" || true'   // never leave credentials or plan data in the workspace
             echo "Build #${env.BUILD_NUMBER} finished"
         }
     }
