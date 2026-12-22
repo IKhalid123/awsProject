@@ -98,17 +98,6 @@ pipeline {
             }
         }
 
-        stage('Terraform checks') {
-            steps {
-                sh '''
-                    set -e
-                    terraform fmt -check -recursive
-                    terraform init -backend=false -input=false
-                    terraform validate
-                '''
-            }
-        }
-
         stage('Prepare AWS config') {
             steps {
                 sh '''
@@ -124,6 +113,17 @@ pipeline {
                         echo "No AWS config found at $src. Mount your ~/.aws into the Jenkins container."
                         exit 1
                     fi
+                '''
+            }
+        }
+
+        stage('Terraform checks') {
+            steps {
+                sh '''
+                    set -e
+                    terraform fmt -check -recursive
+                    terraform init -backend=false -input=false
+                    terraform validate
                 '''
             }
         }

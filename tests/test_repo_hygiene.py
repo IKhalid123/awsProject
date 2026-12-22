@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-MUST_IGNORE = [".terraform/", "terraform.tfvars", "*.tfstate", "*.tfstate.*", ".venv/", ".idea/", "tfplan"]
+MUST_IGNORE = [".terraform/", "terraform.tfvars", "*.tfstate", "*.tfstate.*", ".venv/", ".idea/", "tfplan", ".ci-home/"]
 
 
 def test_gitignore_covers_secrets_state_and_environments():
@@ -37,3 +37,13 @@ def test_jenkinsfile_references_things_that_exist():
         assert f'output "{name}"' in outputs, name
     assert jenkinsfile.count("{") == jenkinsfile.count("}")
     assert "pm-notification-email" in (ROOT / "README.md").read_text()
+
+
+def test_aws_config_is_prepared_before_any_terraform_or_aws_stage():
+    """HOME is moved into the workspace, so the AWS config copy must exist before terraform runs."""
+    import re
+    jenkinsfile = (ROOT / "Jenkinsfile").read_text()
+    stages = re.findall(r"stage\('([^']+)'\)", jenkinsfile)
+    prepare = stages.index("Prepare AWS config")
+    for name in ("Terraform checks", "AWS login check", "Terraform plan", "Terraform apply", "Smoke test"):
+        assert prepare < stages.index(name), f"'Prepare AWS config' must come before '{name}'"

@@ -128,9 +128,13 @@ The `Jenkinsfile` runs on every push:
 | Terraform checks | `fmt -check`, `init -backend=false`, `validate` | every branch |
 | AWS login check | fails fast with a clear message if the SSO session has expired | every branch |
 | Terraform plan | plan plus a one-line summary (adds, changes, destroys) | every branch |
-| Approve | a person reads the summary and clicks Apply | `main` only |
+| Approve | a person reads the summary and clicks Apply. **Skipped automatically when the plan destroys nothing**; any destroy, or the `REQUIRE_APPROVAL` build parameter, makes it wait | `main` only |
 | Terraform apply | applies the exact plan that was approved | `main` only |
 | Smoke test | runs the real Step Functions pipeline and fails the build if it, or its data quality checks, fail | `main` only |
+
+Builds start by themselves: Jenkins checks GitHub for new commits every 5 minutes (`pollSCM` in the Jenkinsfile; it
+applies from the first build that loads the file). Unattended applies are limited to plans that destroy nothing.
+Expired SSO sessions are the usual reason an automatic build fails, at the 'AWS login check' stage.
 
 ### One-time GitHub setup (PyCharm)
 

@@ -66,3 +66,22 @@ def test_wait_times_out():
     with pytest.raises(TimeoutError):
         run_pipeline.wait_for_execution(FakeSfn(["RUNNING"]), "arn", timeout=30, poll=10,
                                         sleep=sleep, clock=lambda: t["now"])
+
+
+def test_destroys_mode_prints_only_the_count(monkeypatch, capsys):
+    import io
+    import json
+    plan = {"resource_changes": [rc("a", "delete", "create"), rc("b", "create"), rc("c", "delete")]}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(plan)))
+    monkeypatch.setattr(sys, "argv", ["plan_summary.py", "--destroys"])
+    plan_summary.main()
+    assert capsys.readouterr().out.strip() == "2"
+
+
+def test_destroys_mode_prints_zero_for_a_safe_plan(monkeypatch, capsys):
+    import io
+    import json
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"resource_changes": [rc("a", "create"), rc("b", "update")]})))
+    monkeypatch.setattr(sys, "argv", ["plan_summary.py", "--destroys"])
+    plan_summary.main()
+    assert capsys.readouterr().out.strip() == "0"
