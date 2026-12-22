@@ -16,6 +16,8 @@ CURATE  Glue Python shell job (curate_readings.py)
           -> writes typed Parquet to curated/ (partitioned by event_date)
           -> writes a JSON quality report to quality/curate_readings/
 
+LIVE    CloudWatch dashboard (alerts per minute, readings, Firehose delay, latest alerts) fed by the stream
+
 QUERY   Glue crawlers -> Data Catalog (raw and curated databases) -> Athena workgroup + 7 saved queries
 
 ORCHESTRATE  Step Functions: curate job (waits) -> curated crawler (polls) -> SNS success or failure email
@@ -76,6 +78,22 @@ Results from the local run on this data:
 - All rules combined catch about 97% of failures, but only about 25% of alerts are real failures
 - HEAT_DISSIPATION, OVERSTRAIN and POWER_OUT_OF_RANGE show 100% precision **by construction**:
   the dataset generated its failures from exactly those rules. Say so before someone asks.
+
+## Live dashboard (streaming)
+
+`terraform output live_dashboard_url` opens a CloudWatch dashboard that builds while a replay runs. Open it first,
+set the refresh (top right) to 10 seconds, then run a slow replay so there is something to watch:
+
+```
+python scripts/replay.py --rate 4 --profile <sso_profile> --region eu-west-2 --endpoint https://<iot_endpoint>
+```
+
+1,000 readings at 4 a second take about 4 minutes. CloudWatch metrics have one-minute granularity, so a replay
+shorter than about 3 minutes shows only a spike. The "Latest alerts" table comes from the alerts log group.
+
+Why CloudWatch for the live view and QuickSight for analysis: CloudWatch shows metrics within a minute and
+refreshes by itself; QuickSight reads the curated tables (the stream arrives there when the pipeline runs) and
+refreshes on a schedule. Different latency, different tool.
 
 ## Streaming demo
 

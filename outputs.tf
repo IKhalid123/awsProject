@@ -17,3 +17,6 @@ output "pipeline_arn" { value = module.pipeline.state_machine_arn }
 output "start_pipeline_command" {
   value = "aws stepfunctions start-execution --state-machine-arn ${module.pipeline.state_machine_arn} --region ${var.region} --profile ${var.sso_profile}"
 }
+output "live_dashboard_url" {
+  value = "https://${var.region}.console.aws.amazon.com/cloudwatch/home?region=${var.region}#dashboards:name=${module.dashboard.dashboard_name}"
+}

@@ -136,3 +136,16 @@ module "quicksight_access" {
   database    = module.glue_catalog.curated_database
   workgroup   = module.athena.workgroup_name
 }
+
+# ── Live CloudWatch dashboard for the streaming path ──
+module "dashboard" {
+  source              = "./modules/dashboard"
+  name                = "${var.project_name}-live"
+  region              = var.region
+  metric_namespace    = local.metric_namespace
+  alert_rule_ids      = module.iot.all_rule_ids
+  telemetry_rule_name = module.iot.telemetry_rule_name
+  firehose_name       = module.firehose.stream_name
+  alerts_log_group    = local.alerts_log_group
+  alarm_arns          = [module.monitoring.critical_alarm_arn, module.monitoring.firehose_alarm_arn]
+}
