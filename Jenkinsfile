@@ -32,6 +32,7 @@ pipeline {
         // terraform.tfvars is gitignored, so CI supplies the required variables itself.
         TF_VAR_bucket_name        = 'pm-pipeline-ismaeel-demo'
         TF_VAR_notification_email = credentials('pm-notification-email')   // Jenkins "Secret text"
+        TF_VAR_quicksight_role_name = 'aws-quicksight-service-role-v0'
     }
 
     stages {
