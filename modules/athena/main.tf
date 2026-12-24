@@ -37,6 +37,6 @@ resource "aws_athena_named_query" "silver_row_count" {
   name        = "silver_row_count"
   workgroup   = aws_athena_workgroup.this.id
   database    = var.silver_database
-  description = "How many readings are in silver (expect 9000)"
-  query       = "SELECT source, COUNT(*) AS readings FROM ${var.silver_database}.readings GROUP BY source"
+  description = "How many readings each pipeline has in silver (expect 8000 batch and 1000 stream)"
+  query       = "SELECT 'batch' AS pipeline, COUNT(*) AS readings FROM ${var.silver_database}.readings_batch UNION ALL SELECT 'stream', COUNT(*) FROM ${var.silver_database}.readings_stream"
 }

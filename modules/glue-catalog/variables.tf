@@ -8,18 +8,25 @@ variable "bronze_paths" {
   default = [
     "bronze/readings_batch/",
     "bronze/readings_stream/",
-    "bronze/reference/machines/",
-    "bronze/reference/maintenance_schedule/",
+    "bronze/api/machines/",
+    "bronze/api/work_orders/",
     "bronze/reference/alert_thresholds/",
   ]
 }
 
-variable "silver_paths" {
+variable "silver_stream_paths" {
   type = list(string)
   default = [
-    "silver/readings/",
+    "silver/readings_stream/",
+  ]
+}
+
+variable "silver_batch_paths" {
+  type = list(string)
+  default = [
+    "silver/readings_batch/",
     "silver/machines/",
-    "silver/maintenance_schedule/",
+    "silver/work_orders/",
     "silver/alert_thresholds/",
   ]
 }

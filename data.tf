@@ -1,14 +1,13 @@
-# Uploads the batch history and reference tables into the bronze layer, so a
-# fresh `terraform apply` rebuilds the whole demo input. Each table gets its
-# own prefix so a Glue crawler treats it as one table.
+# Extraction method 1: the Kaggle CSV files. Terraform uploads the batch history and the
+# alert thresholds into the bronze layer, so a fresh `terraform apply` rebuilds the demo
+# input. Each table gets its own prefix so a Glue crawler treats it as one table.
+# (Machines and work orders arrive through method 2, the maintenance API.)
 locals {
   sample_dir = "${path.root}/data/sample"
 
   bronze_uploads = {
-    "bronze/readings_batch/readings_batch.csv"                       = "readings_batch.csv"
-    "bronze/reference/machines/machines.csv"                         = "machines.csv"
-    "bronze/reference/maintenance_schedule/maintenance_schedule.csv" = "maintenance_schedule.csv"
-    "bronze/reference/alert_thresholds/alert_thresholds.csv"         = "alert_thresholds.csv"
+    "bronze/readings_batch/readings_batch.csv"               = "readings_batch.csv"
+    "bronze/reference/alert_thresholds/alert_thresholds.csv" = "alert_thresholds.csv"
   }
 }
 

@@ -10,6 +10,11 @@ locals {
   alerts_log_group    = "/${var.project_name}/machine-alerts"
   iot_error_log_group = "/${var.project_name}/iot-rule-errors"
   metric_namespace    = "PredictiveMaintenance/Alerts"
+
+  # The stream and batch state machines start the gold one. Its ARN is built from its fixed
+  # name, so IAM does not depend on the state machine (which depends on IAM).
+  gold_pipeline_name     = "${var.project_name}-gold-pipeline"
+  gold_state_machine_arn = "arn:aws:states:${var.region}:${local.account_id}:stateMachine:${local.gold_pipeline_name}"
 }
 
 # ── Encryption key ──
@@ -45,10 +50,16 @@ module "iam" {
   alerts_log_group    = local.alerts_log_group
   iot_error_log_group = local.iot_error_log_group
   metric_namespace    = local.metric_namespace
-  job_arns            = [module.bronze_to_silver_job.job_arn, module.silver_to_gold_job.job_arn]
-  silver_crawler_arn  = module.glue_catalog.silver_crawler_arn
-  sns_topic_arn       = module.sns.topic_arn
-  athena_workgroup    = module.athena.workgroup_name
+  job_arns = [
+    module.stream_to_silver_job.job_arn,
+    module.batch_to_silver_job.job_arn,
+    module.silver_to_gold_job.job_arn,
+  ]
+  silver_crawler_arns    = [module.glue_catalog.silver_stream_crawler_arn, module.glue_catalog.silver_batch_crawler_arn]
+  extractor_function_arn = module.api_extractor.function_arn
+  gold_state_machine_arn = local.gold_state_machine_arn
+  sns_topic_arn          = module.sns.topic_arn
+  athena_workgroup       = module.athena.workgroup_name
 }
 
 # ── Firehose: stream to S3 raw zone ──
@@ -90,16 +101,42 @@ module "glue_catalog" {
   bucket_name  = module.s3.bucket_name
 }
 
-# ── Bronze to silver: merge, validate, write typed Parquet ──
-module "bronze_to_silver_job" {
+# ── Extraction method 2: a fake maintenance system (API Gateway + Lambda) and the Lambda that pulls it ──
+module "source_api" {
+  source = "./modules/source-api"
+  name   = var.project_name
+}
+
+module "api_extractor" {
+  source            = "./modules/api-extractor"
+  name              = var.project_name
+  api_base_url      = module.source_api.base_url
+  api_execution_arn = module.source_api.execution_arn
+  bucket_name       = module.s3.bucket_name
+  bucket_arn        = module.s3.bucket_arn
+  kms_key_arn       = module.kms.key_arn
+}
+
+# ── STREAM pipeline: bronze (IoT via Firehose) to silver ──
+module "stream_to_silver_job" {
   source          = "./modules/glue-job"
-  job_name        = "${var.project_name}-bronze-to-silver"
-  script_filename = "bronze_to_silver.py"
+  job_name        = "${var.project_name}-stream-to-silver"
+  script_filename = "stream_to_silver.py"
   role_arn        = module.iam.glue_role_arn
   bucket_name     = module.s3.bucket_name
 }
 
-# ── Silver to gold: each SQL file in gold_models/ becomes a gold table (Athena CTAS) ──
+# ── BATCH pipeline: bronze (CSV files and the API extracts) to silver, with strict checks ──
+module "batch_to_silver_job" {
+  source          = "./modules/glue-job"
+  job_name        = "${var.project_name}-batch-to-silver"
+  script_filename = "batch_to_silver.py"
+  role_arn        = module.iam.glue_role_arn
+  bucket_name     = module.s3.bucket_name
+}
+
+# ── GOLD (shared): each SQL file in gold_models/ becomes a gold table (Athena CTAS) ──
+# 00_fact_readings merges both silver reading tables; the other models read from it.
 locals {
   gold_model_files = fileset("${path.root}/gold_models", "*.sql")
   gold_tables      = [for f in local.gold_model_files : regex("^[0-9]*_?(.+)\\.sql$", f)[0]]
@@ -132,23 +169,97 @@ module "athena" {
   gold_tables     = local.gold_tables
 }
 
-# ── Step Functions: the pipeline in one click ──
-module "pipeline" {
-  source               = "./modules/step-functions"
-  name                 = "${var.project_name}-pipeline"
-  role_arn             = module.iam.sfn_role_arn
-  bronze_to_silver_job = module.bronze_to_silver_job.job_name
-  silver_to_gold_job   = module.silver_to_gold_job.job_name
-  crawler_name         = module.glue_catalog.silver_crawler_name
-  sns_topic_arn        = module.sns.topic_arn
+# ── Optional serving layer: Redshift Serverless, loaded from gold ──
+module "redshift" {
+  count  = var.enable_redshift ? 1 : 0
+  source = "./modules/redshift"
+
+  name          = var.project_name
+  region        = var.region
+  account_id    = local.account_id
+  bucket_arn    = module.s3.bucket_arn
+  kms_key_arn   = module.kms.key_arn
+  gold_database = module.glue_catalog.gold_database
+  sfn_role_name = module.iam.sfn_role_name
+  subnet_ids    = var.redshift_subnet_ids
 }
 
-# ── EventBridge schedule (off unless enabled in tfvars) ──
-module "schedule" {
+locals {
+  # One DROP and one CREATE per gold table, run as a single transaction by the gold state machine.
+  redshift_sqls = concat(
+    ["CREATE SCHEMA IF NOT EXISTS gold"],
+    flatten([for t in local.gold_tables : [
+      "DROP TABLE IF EXISTS gold.${t}",
+      "CREATE TABLE gold.${t} AS SELECT * FROM gold_lake.${t}",
+    ]])
+  )
+}
+
+# ── Step Functions: three state machines, one per pipeline ──
+module "stream_pipeline" {
+  source          = "./modules/step-functions"
+  name            = "${var.project_name}-stream-pipeline"
+  role_arn        = module.iam.sfn_role_arn
+  definition_file = "stream.asl.json"
+  definition_vars = {
+    pipeline_label         = "Stream"
+    silver_job             = module.stream_to_silver_job.job_name
+    crawler_name           = module.glue_catalog.silver_stream_crawler_name
+    gold_state_machine_arn = local.gold_state_machine_arn
+    topic_arn              = module.sns.topic_arn
+  }
+}
+
+module "batch_pipeline" {
+  source          = "./modules/step-functions"
+  name            = "${var.project_name}-batch-pipeline"
+  role_arn        = module.iam.sfn_role_arn
+  definition_file = "batch.asl.json"
+  definition_vars = {
+    pipeline_label         = "Batch"
+    extractor_function     = module.api_extractor.function_name
+    silver_job             = module.batch_to_silver_job.job_name
+    crawler_name           = module.glue_catalog.silver_batch_crawler_name
+    gold_state_machine_arn = local.gold_state_machine_arn
+    topic_arn              = module.sns.topic_arn
+  }
+}
+
+module "gold_pipeline" {
+  source          = "./modules/step-functions"
+  name            = local.gold_pipeline_name
+  role_arn        = module.iam.sfn_role_arn
+  definition_file = var.enable_redshift ? "gold_redshift.asl.json" : "gold.asl.json"
+  definition_vars = {
+    pipeline_label      = "Gold"
+    gold_job            = module.silver_to_gold_job.job_name
+    topic_arn           = module.sns.topic_arn
+    region              = var.region
+    gold_database       = module.glue_catalog.gold_database
+    redshift_workgroup  = try(module.redshift[0].workgroup_name, "")
+    redshift_database   = try(module.redshift[0].database_name, "")
+    redshift_secret_arn = try(module.redshift[0].secret_arn, "")
+    redshift_role_arn   = try(module.redshift[0].spectrum_role_arn, "")
+    redshift_sqls_json  = jsonencode(local.redshift_sqls)
+  }
+}
+
+# ── EventBridge schedules (both off unless enabled in tfvars) ──
+module "stream_schedule" {
+  source              = "./modules/eventbridge"
+  name                = "${var.project_name}-stream"
+  description         = "Runs the stream pipeline (IoT readings to silver, then gold)"
+  state_machine_arn   = module.stream_pipeline.state_machine_arn
+  schedule_expression = "rate(30 minutes)"
+  enabled             = var.stream_schedule_enabled
+}
+
+module "batch_schedule" {
   source            = "./modules/eventbridge"
-  name              = var.project_name
-  state_machine_arn = module.pipeline.state_machine_arn
-  enabled           = var.schedule_enabled
+  name              = "${var.project_name}-batch"
+  description       = "Runs the batch pipeline (API extract and CSV history to silver, then gold)"
+  state_machine_arn = module.batch_pipeline.state_machine_arn
+  enabled           = var.batch_schedule_enabled
 }
 
 # ── Optional: let the QuickSight service role read the gold data ──

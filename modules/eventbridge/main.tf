@@ -25,7 +25,7 @@ resource "aws_iam_role_policy" "start_pipeline" {
 
 resource "aws_cloudwatch_event_rule" "schedule" {
   name                = "${var.name}-schedule"
-  description         = "Runs the curate pipeline on a schedule"
+  description         = var.description
   schedule_expression = var.schedule_expression
   state               = var.enabled ? "ENABLED" : "DISABLED"
 }

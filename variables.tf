@@ -23,10 +23,28 @@ variable "notification_email" {
   type        = string
 }
 
-variable "schedule_enabled" {
-  description = "Run the pipeline daily at 06:00 UTC. Off by default."
+variable "stream_schedule_enabled" {
+  description = "Run the stream pipeline every 30 minutes. Off by default."
   type        = bool
   default     = false
+}
+
+variable "batch_schedule_enabled" {
+  description = "Run the batch pipeline daily at 06:00 UTC. Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "enable_redshift" {
+  description = "Create Redshift Serverless and load the gold tables into it after every gold run. Off by default."
+  type        = bool
+  default     = false
+}
+
+variable "redshift_subnet_ids" {
+  description = "Subnets for the Redshift workgroup (three Availability Zones). Empty means the default VPC's subnets."
+  type        = list(string)
+  default     = []
 }
 
 variable "quicksight_role_name" {

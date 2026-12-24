@@ -35,6 +35,11 @@ def test_jenkinsfile_references_things_that_exist():
     outputs = (ROOT / "outputs.tf").read_text()
     for name in re.findall(r"terraform output -raw (\w+)", jenkinsfile):
         assert f'output "{name}"' in outputs, name
+    # The smoke test loops over batch and stream (${pipeline}_pipeline_arn), then runs gold.
+    assert "for pipeline in batch stream" in jenkinsfile and "${pipeline}_pipeline_arn" in jenkinsfile
+    for name in ("batch_pipeline_arn", "stream_pipeline_arn", "gold_pipeline_arn"):
+        assert f'output "{name}"' in outputs, name
+    assert "terraform output -raw gold_pipeline_arn" in jenkinsfile
     assert jenkinsfile.count("{") == jenkinsfile.count("}")
     assert "pm-notification-email" in (ROOT / "README.md").read_text()
 

@@ -1,0 +1,162 @@
+[
+  {
+    "machine_id": "M001",
+    "site": "Plant-North",
+    "line": "Line-A",
+    "model": "Mill-X300",
+    "install_date": "2016-03-05",
+    "criticality": "low"
+  },
+  {
+    "machine_id": "M002",
+    "site": "Plant-North",
+    "line": "Line-A",
+    "model": "Mill-X300",
+    "install_date": "2022-08-21",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M003",
+    "site": "Plant-North",
+    "line": "Line-A",
+    "model": "Mill-X200",
+    "install_date": "2018-02-09",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M004",
+    "site": "Plant-North",
+    "line": "Line-A",
+    "model": "Mill-X200",
+    "install_date": "2022-02-17",
+    "criticality": "low"
+  },
+  {
+    "machine_id": "M005",
+    "site": "Plant-North",
+    "line": "Line-B",
+    "model": "Mill-X300",
+    "install_date": "2016-07-07",
+    "criticality": "medium"
+  },
+  {
+    "machine_id": "M006",
+    "site": "Plant-North",
+    "line": "Line-B",
+    "model": "Mill-X200",
+    "install_date": "2017-03-24",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M007",
+    "site": "Plant-North",
+    "line": "Line-B",
+    "model": "Mill-X200",
+    "install_date": "2021-03-18",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M008",
+    "site": "Plant-North",
+    "line": "Line-B",
+    "model": "Mill-X300",
+    "install_date": "2017-03-24",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M009",
+    "site": "Plant-North",
+    "line": "Line-C",
+    "model": "Mill-X200",
+    "install_date": "2022-02-26",
+    "criticality": "low"
+  },
+  {
+    "machine_id": "M010",
+    "site": "Plant-North",
+    "line": "Line-C",
+    "model": "Mill-X300",
+    "install_date": "2018-05-17",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M011",
+    "site": "Plant-South",
+    "line": "Line-C",
+    "model": "Mill-X300",
+    "install_date": "2018-08-27",
+    "criticality": "low"
+  },
+  {
+    "machine_id": "M012",
+    "site": "Plant-South",
+    "line": "Line-C",
+    "model": "Mill-X200",
+    "install_date": "2015-01-12",
+    "criticality": "low"
+  },
+  {
+    "machine_id": "M013",
+    "site": "Plant-South",
+    "line": "Line-D",
+    "model": "Mill-X300",
+    "install_date": "2018-05-18",
+    "criticality": "low"
+  },
+  {
+    "machine_id": "M014",
+    "site": "Plant-South",
+    "line": "Line-D",
+    "model": "Mill-X300",
+    "install_date": "2017-06-21",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M015",
+    "site": "Plant-South",
+    "line": "Line-D",
+    "model": "Mill-X200",
+    "install_date": "2019-05-19",
+    "criticality": "low"
+  },
+  {
+    "machine_id": "M016",
+    "site": "Plant-South",
+    "line": "Line-D",
+    "model": "Mill-X200",
+    "install_date": "2022-08-11",
+    "criticality": "medium"
+  },
+  {
+    "machine_id": "M017",
+    "site": "Plant-South",
+    "line": "Line-E",
+    "model": "Mill-X200",
+    "install_date": "2015-02-11",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M018",
+    "site": "Plant-South",
+    "line": "Line-E",
+    "model": "Mill-X200",
+    "install_date": "2021-09-13",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M019",
+    "site": "Plant-South",
+    "line": "Line-E",
+    "model": "Mill-X300",
+    "install_date": "2018-03-13",
+    "criticality": "high"
+  },
+  {
+    "machine_id": "M020",
+    "site": "Plant-South",
+    "line": "Line-E",
+    "model": "Mill-X200",
+    "install_date": "2019-04-12",
+    "criticality": "high"
+  }
+]

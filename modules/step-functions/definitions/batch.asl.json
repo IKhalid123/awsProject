@@ -1,0 +1,204 @@
+{
+  "Comment": "BATCH pipeline: pull the maintenance API into bronze (Lambda) -> bronze to silver with strict checks (Glue) -> refresh the catalogue -> start gold. Only failures send an email.",
+  "StartAt": "ExtractFromApi",
+  "States": {
+    "ExtractFromApi": {
+      "Type": "Task",
+      "Comment": "Extraction method 2: the Lambda extractor calls the maintenance API and lands the pages in bronze. The CSV files (method 1) are already in bronze.",
+      "Resource": "arn:aws:states:::lambda:invoke",
+      "Parameters": {
+        "FunctionName": "${extractor_function}",
+        "Payload": {}
+      },
+      "ResultSelector": {
+        "summary.$": "$.Payload"
+      },
+      "ResultPath": "$.extract",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Lambda.ServiceException",
+            "Lambda.AWSLambdaException",
+            "Lambda.SdkClientException",
+            "Lambda.TooManyRequestsException"
+          ],
+          "IntervalSeconds": 5,
+          "MaxAttempts": 3,
+          "BackoffRate": 2.0
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "BatchToSilver"
+    },
+    "BatchToSilver": {
+      "Type": "Task",
+      "Comment": "Strict: a failed data quality check fails the job, which fails this step.",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${silver_job}"
+      },
+      "ResultPath": "$.job",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "StartSilverCrawler"
+    },
+    "StartSilverCrawler": {
+      "Type": "Task",
+      "Comment": "Refreshes the silver catalogue so Athena sees the new partitions.",
+      "Resource": "arn:aws:states:::aws-sdk:glue:startCrawler",
+      "Parameters": {
+        "Name": "${crawler_name}"
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Glue.CrawlerRunningException"
+          ],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 3,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "WaitForCrawler"
+    },
+    "WaitForCrawler": {
+      "Type": "Wait",
+      "Seconds": 20,
+      "Next": "GetCrawlerState"
+    },
+    "GetCrawlerState": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getCrawler",
+      "Parameters": {
+        "Name": "${crawler_name}"
+      },
+      "ResultPath": "$.crawler",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "IsCrawlerFinished"
+    },
+    "IsCrawlerFinished": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.crawler.Crawler.State",
+          "StringEquals": "READY",
+          "Next": "DidCrawlSucceed"
+        }
+      ],
+      "Default": "WaitForCrawler"
+    },
+    "DidCrawlSucceed": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.crawler.Crawler.LastCrawl.Status",
+          "StringEquals": "FAILED",
+          "Next": "CrawlerFailed"
+        }
+      ],
+      "Default": "ShouldRunGold"
+    },
+    "CrawlerFailed": {
+      "Type": "Pass",
+      "Result": {
+        "Error": "CrawlerFailed",
+        "Cause": "The silver crawler finished with status FAILED"
+      },
+      "ResultPath": "$.error",
+      "Next": "NotifyFailure"
+    },
+    "ShouldRunGold": {
+      "Type": "Choice",
+      "Comment": "Gold is rebuilt after every run unless the caller passes {\"trigger_gold\": false} (the CI smoke test does, then runs gold once).",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.trigger_gold",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$.trigger_gold",
+              "BooleanEquals": false
+            }
+          ],
+          "Next": "Done"
+        }
+      ],
+      "Default": "StartGold"
+    },
+    "StartGold": {
+      "Type": "Task",
+      "Comment": "Starts the gold state machine and does not wait: the two pipelines stay separate, gold is the shared step.",
+      "Resource": "arn:aws:states:::states:startExecution",
+      "Parameters": {
+        "StateMachineArn": "${gold_state_machine_arn}",
+        "Input": {
+          "triggered_by.$": "$$.Execution.Name"
+        }
+      },
+      "ResultPath": "$.gold",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "Done"
+    },
+    "Done": {
+      "Type": "Succeed"
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Subject": "${pipeline_label} pipeline FAILED",
+        "Message.$": "States.Format('${pipeline_label} pipeline failed. Error: {}. Cause: {}. Execution: {}', $.error.Error, $.error.Cause, $$.Execution.Name)"
+      },
+      "Next": "PipelineFailed"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PipelineFailed",
+      "Cause": "A step failed. See the notification email and the execution history."
+    }
+  }
+}

@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Is anything running, or scheduled to run, that would carry on overnight?
 
-Checks the daily EventBridge schedule, Step Functions executions, Glue job runs and
+Checks the two EventBridge schedules (stream and batch), the three Step Functions executions, Glue job runs and
 crawlers, and Athena queries. Prints OK when idle and WARN for anything active.
 Exits 0 only if everything is idle.
 
 With --stop it also stops running Step Functions executions, Glue job runs, crawlers
 and Athena queries. It never changes the schedule: that is controlled by Terraform
-(`schedule_enabled`), and changing it by hand would put it out of step with the code.
+(`stream_schedule_enabled` and `batch_schedule_enabled`), and changing it by hand would put it out of step with the code.
 
 This does not stop things that live elsewhere: the Jenkins job, a replay running in a
 terminal, or QuickSight (see the reminders it prints).
@@ -33,33 +33,48 @@ Not checked here:
     (or stop the Jenkins container).
   - A replay running in a terminal: Ctrl+C.
   - QuickSight: check it has no scheduled SPICE refresh (Datasets > the dataset > Refresh), and remember
-    the subscription itself bills until it is cancelled."""
+    the subscription itself bills until it is cancelled.
+  - Redshift Serverless (if enabled): it pauses itself when idle, but to remove it completely set
+    enable_redshift = false and apply."""
 
 
 def check_schedule(c, n, stop=False):
-    state = c.events.describe_rule(Name=f"{n.project}-schedule")["State"]
-    if state == "DISABLED":
-        return [Result("Schedules", "daily pipeline schedule", OK, "DISABLED")]
-    return [Result("Schedules", "daily pipeline schedule", WARN,
-                   "ENABLED: set schedule_enabled = false in terraform.tfvars and apply")]
+    out = []
+    for rule in n.schedules:
+        try:
+            state = c.events.describe_rule(Name=rule)["State"]
+        except Exception as err:
+            if type(err).__name__ == "ResourceNotFoundException":
+                out.append(Result("Schedules", rule, OK, "not deployed"))
+                continue
+            raise
+        if state == "DISABLED":
+            out.append(Result("Schedules", rule, OK, "DISABLED"))
+        else:
+            out.append(Result("Schedules", rule, WARN,
+                              "ENABLED: set stream_schedule_enabled / batch_schedule_enabled = false and apply"))
+    return out
 
 
 def check_step_functions(c, n, stop=False):
-    machines = [m for m in c.sfn.list_state_machines()["stateMachines"] if m["name"] == n.state_machine]
-    if not machines:
-        return [Result("Step Functions", "pipeline executions", OK, "state machine not deployed")]
-    arn = machines[0]["stateMachineArn"]
-    running = c.sfn.list_executions(stateMachineArn=arn, statusFilter="RUNNING")["executions"]
-    if stop:
-        for e in running:
-            c.sfn.stop_execution(executionArn=e["executionArn"], cause="Stopped by overnight_check")
-    return [Result("Step Functions", "pipeline executions running", WARN if running else OK,
-                   (f"{len(running)} running" + (", stopped" if stop else "")) if running else "none")]
+    found = {m["name"]: m["stateMachineArn"] for m in c.sfn.list_state_machines()["stateMachines"]}
+    out = []
+    for label, name in n.state_machines.items():
+        if name not in found:
+            out.append(Result("Step Functions", f"{label} pipeline executions", OK, "state machine not deployed"))
+            continue
+        running = c.sfn.list_executions(stateMachineArn=found[name], statusFilter="RUNNING")["executions"]
+        if stop:
+            for e in running:
+                c.sfn.stop_execution(executionArn=e["executionArn"], cause="Stopped by overnight_check")
+        out.append(Result("Step Functions", f"{label} pipeline executions running", WARN if running else OK,
+                          (f"{len(running)} running" + (", stopped" if stop else "")) if running else "none"))
+    return out
 
 
 def check_glue(c, n, stop=False):
     out = []
-    for job in (n.bronze_job, n.gold_job):
+    for job in (n.stream_job, n.batch_job, n.gold_job):
         try:
             runs = c.glue.get_job_runs(JobName=job, MaxResults=5)["JobRuns"]
         except Exception as err:
@@ -72,7 +87,7 @@ def check_glue(c, n, stop=False):
             c.glue.batch_stop_job_run(JobName=job, JobRunIds=[r["Id"] for r in busy])
         out.append(Result("Glue", f"job {job}", WARN if busy else OK,
                           (f"{len(busy)} running" + (", stopped" if stop else "")) if busy else "idle"))
-    for crawler in (n.bronze_crawler, n.silver_crawler):
+    for crawler in [n.bronze_crawler, *n.silver_crawlers]:
         try:
             state = c.glue.get_crawler(Name=crawler)["Crawler"]["State"]
         except Exception as err:

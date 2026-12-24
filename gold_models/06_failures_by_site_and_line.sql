@@ -6,7 +6,7 @@ SELECT
   COUNT(*) AS readings,
   SUM(r.machine_failure) AS failures,
   ROUND(100.0 * SUM(r.machine_failure) / COUNT(*), 1) AS failure_rate_pct
-FROM ${database}.readings r
+FROM ${gold_database}.fact_readings r
 JOIN ${database}.machines m ON r.machine_id = m.machine_id
 GROUP BY m.site, m.line
 ORDER BY m.site, m.line

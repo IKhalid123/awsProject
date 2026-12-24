@@ -10,7 +10,7 @@ WITH flagged AS (
     (temp_gap_k < 8.6 AND rotational_speed_rpm < 1380) AS heat_dissipation,
     (power_w < 3500 OR power_w > 9000) AS power_out_of_range,
     (wear_torque_strain > CASE quality_tier WHEN 'L' THEN 11000 WHEN 'M' THEN 12000 ELSE 13000 END) AS overstrain
-  FROM ${database}.readings
+  FROM ${gold_database}.fact_readings
 ),
 rules AS (
   SELECT 'TOOL_WEAR_HIGH' AS rule_id, machine_failure, tool_wear_high AS breached FROM flagged

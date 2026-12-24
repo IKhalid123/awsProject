@@ -36,13 +36,32 @@ resource "aws_glue_crawler" "bronze" {
   }
 }
 
-resource "aws_glue_crawler" "silver" {
-  name          = "${var.project_name}-silver-crawler"
+# The stream and batch pipelines each refresh only their own silver tables.
+resource "aws_glue_crawler" "silver_stream" {
+  name          = "${var.project_name}-silver-stream-crawler"
   role          = var.role_arn
   database_name = aws_glue_catalog_database.silver.name
 
   dynamic "s3_target" {
-    for_each = var.silver_paths
+    for_each = var.silver_stream_paths
+    content {
+      path = "s3://${var.bucket_name}/${s3_target.value}"
+    }
+  }
+
+  schema_change_policy {
+    delete_behavior = "LOG"
+    update_behavior = "UPDATE_IN_DATABASE"
+  }
+}
+
+resource "aws_glue_crawler" "silver_batch" {
+  name          = "${var.project_name}-silver-batch-crawler"
+  role          = var.role_arn
+  database_name = aws_glue_catalog_database.silver.name
+
+  dynamic "s3_target" {
+    for_each = var.silver_batch_paths
     content {
       path = "s3://${var.bucket_name}/${s3_target.value}"
     }

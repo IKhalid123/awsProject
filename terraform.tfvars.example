@@ -5,3 +5,8 @@ notification_email = "you@example.com"
 project_name       = "predictive-maintenance"
 # Set once QuickSight is signed up and you have checked the role name in IAM:
 # quicksight_role_name = "aws-quicksight-service-role-v0"
+
+# Both schedules are off unless you turn them on:
+# stream_schedule_enabled = true    # stream pipeline every 30 minutes
+# batch_schedule_enabled  = true    # batch pipeline daily at 06:00 UTC
+# Redshift is switched in deployment.auto.tfvars (enable_redshift).

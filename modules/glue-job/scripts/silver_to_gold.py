@@ -1,14 +1,17 @@
 """Glue Python shell job: silver to gold (business-ready tables).
 
 Each SQL file under scripts/gold/ in S3 is a gold model: a SELECT over the silver
-tables. For every model this job drops the old gold table, clears its S3 folder,
+tables (and over gold tables built earlier in the same run). For every model this job drops the old gold table, clears its S3 folder,
 and rebuilds it with Athena CTAS (CREATE TABLE AS SELECT), which writes Parquet
 and registers the table in the Glue Data Catalog in one step.
 
     scripts/gold/01_failure_rate_by_torque_band.sql  ->  <gold database>.failure_rate_by_torque_band
 
-Models refer to silver tables as ${database}.<table>; the placeholder is replaced
-with the silver database name. A failed model fails the job. A report goes to
+Models are built in file-name order, so 00_fact_readings (which merges the stream
+and batch silver tables into one conformed fact table) runs first and the business
+tables after it read from it. Models refer to silver tables as ${database}.<table> and
+to gold tables as ${gold_database}.<table>; the placeholders are replaced with the two
+database names. A failed model fails the job. A report goes to
 quality/silver_to_gold/.
 
 Runs on a laptop against fakes (see tests/test_silver_to_gold.py) and in Glue.
@@ -39,8 +42,8 @@ def table_name(key: str) -> str:
     return match.group(1)
 
 
-def render(sql: str, silver_db: str) -> str:
-    return sql.replace("${database}", silver_db).strip().rstrip(";")
+def render(sql: str, silver_db: str, gold_db: str) -> str:
+    return sql.replace("${database}", silver_db).replace("${gold_database}", gold_db).strip().rstrip(";")
 
 
 def list_keys(s3, bucket: str, prefix: str) -> list:
@@ -96,7 +99,7 @@ def run(s3, athena, bucket, silver_db, gold_db, workgroup, now=None, **wait) -> 
     built, failed = [], None
     for key in models:
         table = table_name(key)
-        sql = render(s3.get_object(Bucket=bucket, Key=key)["Body"].read().decode("utf-8"), silver_db)
+        sql = render(s3.get_object(Bucket=bucket, Key=key)["Body"].read().decode("utf-8"), silver_db, gold_db)
         try:
             build_table(s3, athena, bucket, gold_db, workgroup, table, sql, **wait)
             built.append(table)

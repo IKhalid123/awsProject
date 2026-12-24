@@ -16,27 +16,36 @@ class NotFound(Exception):
 NotFound.__name__ = "EntityNotFoundException"
 
 
-def test_disabled_schedule_is_fine_and_enabled_is_flagged():
+def test_disabled_schedules_are_fine_and_an_enabled_one_is_flagged():
     for state, expected in (("DISABLED", OK), ("ENABLED", WARN)):
         events = SimpleNamespace(describe_rule=lambda Name, s=state: {"State": s})
-        assert oc.check_schedule(SimpleNamespace(events=events), N)[0].status == expected
+        results = oc.check_schedule(SimpleNamespace(events=events), N)
+        assert len(results) == 2 and {r.status for r in results} == {expected}      # stream and batch
+
+
+def test_only_the_enabled_schedule_is_flagged():
+    events = SimpleNamespace(describe_rule=lambda Name: {"State": "ENABLED" if "stream" in Name else "DISABLED"})
+    results = oc.check_schedule(SimpleNamespace(events=events), N)
+    assert [r.status for r in results] == [WARN, OK]
 
 
 def test_running_executions_are_flagged_and_stopped_only_when_asked():
     stopped = []
+    machines = [{"name": name, "stateMachineArn": f"arn:{label}"} for label, name in N.state_machines.items()]
     sfn = SimpleNamespace(
-        list_state_machines=lambda: {"stateMachines": [{"name": N.state_machine, "stateMachineArn": "arn:sm"}]},
-        list_executions=lambda **k: {"executions": [{"executionArn": "arn:e1"}]},
+        list_state_machines=lambda: {"stateMachines": machines},
+        list_executions=lambda stateMachineArn, **k: {"executions": [{"executionArn": f"{stateMachineArn}:e1"}]},
         stop_execution=lambda **k: stopped.append(k["executionArn"]))
-    assert oc.check_step_functions(SimpleNamespace(sfn=sfn), N, stop=False)[0].status == WARN
+    results = oc.check_step_functions(SimpleNamespace(sfn=sfn), N, stop=False)
+    assert len(results) == 3 and {r.status for r in results} == {WARN}
     assert stopped == []
-    assert oc.check_step_functions(SimpleNamespace(sfn=sfn), N, stop=True)[0].detail.endswith("stopped")
-    assert stopped == ["arn:e1"]
+    assert all(r.detail.endswith("stopped") for r in oc.check_step_functions(SimpleNamespace(sfn=sfn), N, stop=True))
+    assert stopped == ["arn:stream:e1", "arn:batch:e1", "arn:gold:e1"]
 
 
 def test_a_missing_state_machine_counts_as_idle():
     sfn = SimpleNamespace(list_state_machines=lambda: {"stateMachines": []})
-    assert oc.check_step_functions(SimpleNamespace(sfn=sfn), N)[0].status == OK
+    assert {r.status for r in oc.check_step_functions(SimpleNamespace(sfn=sfn), N)} == {OK}
 
 
 def make_glue(job_state, crawler_state, stopped):
@@ -58,7 +67,7 @@ def test_busy_glue_is_flagged_and_stopped_with_stop():
     stopped = []
     results = oc.check_glue(SimpleNamespace(glue=make_glue("RUNNING", "RUNNING", stopped)), N, stop=True)
     assert {r.status for r in results} == {WARN}
-    assert {k for k, _ in stopped} == {"job", "crawler"} and len(stopped) == 4
+    assert {k for k, _ in stopped} == {"job", "crawler"} and len(stopped) == 6   # 3 jobs and 3 crawlers
 
 
 def test_jobs_that_are_not_deployed_are_not_an_error():

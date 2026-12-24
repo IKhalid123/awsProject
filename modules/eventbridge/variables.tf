@@ -1,6 +1,11 @@
 variable "name" { type = string }
 variable "state_machine_arn" { type = string }
 
+variable "description" {
+  description = "What the schedule runs"
+  type        = string
+}
+
 variable "schedule_expression" {
   description = "EventBridge schedule. Default is 06:00 UTC every day."
   type        = string

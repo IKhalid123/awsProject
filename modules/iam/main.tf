@@ -158,8 +158,9 @@ resource "aws_iam_role_policy" "glue_data" {
   })
 }
 
-# ── Step Functions role ──
-# Can run and read the two Glue jobs, start and read one crawler, and publish to one topic.
+# ── Step Functions role (shared by the stream, batch and gold state machines) ──
+# Can run and read the three Glue jobs, start and read the two silver crawlers, call the one
+# extractor Lambda, start the gold state machine, and publish to one topic.
 resource "aws_iam_role" "sfn" {
   name = "${var.project_name}-sfn-role"
   assume_role_policy = jsonencode({
@@ -174,7 +175,7 @@ resource "aws_iam_role" "sfn" {
 }
 
 resource "aws_iam_role_policy" "sfn" {
-  name = "run-pipeline"
+  name = "run-pipelines"
   role = aws_iam_role.sfn.id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -187,7 +188,17 @@ resource "aws_iam_role_policy" "sfn" {
       {
         Effect   = "Allow"
         Action   = ["glue:StartCrawler", "glue:GetCrawler"]
-        Resource = var.silver_crawler_arn
+        Resource = var.silver_crawler_arns
+      },
+      {
+        Effect   = "Allow"
+        Action   = "lambda:InvokeFunction"
+        Resource = [var.extractor_function_arn, "${var.extractor_function_arn}:*"]
+      },
+      {
+        Effect   = "Allow"
+        Action   = "states:StartExecution"
+        Resource = var.gold_state_machine_arn
       },
       {
         Effect   = "Allow"

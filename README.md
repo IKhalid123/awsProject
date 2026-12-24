@@ -2,28 +2,34 @@
 
 Streaming and batch pipeline on the AI4I 2020 dataset. See the project definition for the why.
 
-## What is built so far
+## What is built
+
+Two pipelines, one shared gold layer. The stream pipeline and the batch pipeline each have their own
+extraction, Glue job, silver table, crawler and state machine. Gold merges them.
 
 ```
-INGEST (two ways in)
-  STREAM  replay.py -> IoT Core -+-> rule: every reading -> Firehose -> bronze/readings_stream/dt=.../
-                                 +-> 6 alert rules -> CloudWatch Logs + metrics -> alarm -> SNS email
-  BATCH   historical readings + reference tables (loaded by Terraform for now) -> bronze/
+STREAM PIPELINE (live sensor readings)
+  replay.py -> IoT Core (MQTT) -+-> rule: every reading -> Firehose -> bronze/readings_stream/dt=.../
+                                +-> 6 alert rules -> CloudWatch Logs + metrics -> alarm -> SNS email  (fast path, skips the layers)
+  Step Functions "stream-pipeline": stream_to_silver (Glue) -> silver stream crawler -> start gold
+  silver/readings_stream/        tolerant: unreadable lines are skipped with a warning, an empty run succeeds
 
-BRONZE  data exactly as it arrived (CSV with original Kaggle headers, newline-delimited JSON, kept unchanged)
-   |  Glue Python shell job bronze_to_silver.py: reconcile schemas, drop replayed duplicates,
-   |  run data quality checks (errors stop the run; warnings are reported), write typed Parquet
-SILVER  clean, validated, typed Parquet, partitioned by event date            (silver/)
-   |  Glue Python shell job silver_to_gold.py: every SQL file in gold_models/ becomes a table
-   |  via Athena CTAS
-GOLD    business-ready tables for dashboards                                   (gold/)
-           failure rate by torque / tool wear / quality tier, alert rule effectiveness,
-           stream vs batch, data quality by source, machine health, daily volumes
+BATCH PIPELINE (two extraction methods)
+  method 1  Kaggle CSV files   -> bronze/readings_batch/ and bronze/reference/alert_thresholds/   (loaded by Terraform)
+  method 2  maintenance API    -> API Gateway (IAM-signed) + Lambda "fake CMMS"
+            Lambda extractor   -> bronze/api/machines/ and bronze/api/work_orders/   (pages through the API, one file per run)
+  Step Functions "batch-pipeline": extractor Lambda -> batch_to_silver (Glue) -> silver batch crawler -> start gold
+  silver/readings_batch/, machines/, work_orders/, alert_thresholds/    strict: a failed quality check stops the run
 
-SERVE   Athena workgroup (scan-capped, results KMS-encrypted by default)  ->  QuickSight on gold tables
+GOLD (shared)  Step Functions "gold-pipeline": silver_to_gold (Glue) -> SNS success email
+  00_fact_readings           merges both silver reading tables, one row per reading_id (the join point of the two pipelines)
+  9 business tables          read fact_readings: failure rate by torque / tool wear / quality tier, alert rule effectiveness,
+                             stream vs batch, data quality by source, failures by site and line, daily volumes, machine health
+
+SERVE   Athena workgroup (scan-capped, KMS-encrypted results)  ->  QuickSight on the gold tables
+        Redshift Serverless (optional, enable_redshift = true): gold tables loaded after each gold run
 LIVE    CloudWatch dashboard (alerts per minute, readings, Firehose delay, latest alerts)
-ORCHESTRATE  Step Functions: bronze_to_silver (waits) -> silver crawler (polls) -> silver_to_gold (waits)
-             -> SNS success or failure email.  EventBridge schedule: daily 06:00 UTC, off unless enabled.
+SCHEDULE  EventBridge: stream every 30 minutes, batch daily at 06:00 UTC. Both off unless enabled.
 ```
 
 Always on: KMS key, S3 (TLS-only, public access blocked, versioned, lifecycle rules), scoped IAM, Firehose delivery alarm.
@@ -36,43 +42,61 @@ The AWS Budgets alert was removed: the organisation's service control policy den
 
 ```
 pip install -r requirements.txt
-python -m pytest tests -v                      # 40 tests, no AWS needed
+python -m pytest tests -v                      # about 200 tests, no AWS needed
 cp terraform.tfvars.example terraform.tfvars   # then edit
 terraform init
 terraform plan -out tfplan
 terraform apply tfplan
 ```
 
-## Run the pipeline
+## Run the pipelines
 
-One click (Step Functions runs bronze to silver, the silver crawler, silver to gold, then emails the result):
+Each pipeline is one click. Step Functions has three state machines:
+
+| State machine | Does | Starts gold afterwards? |
+|---|---|---|
+| `predictive-maintenance-stream-pipeline` | stream_to_silver, silver stream crawler | yes (asynchronously) |
+| `predictive-maintenance-batch-pipeline` | API extractor Lambda, batch_to_silver, silver batch crawler | yes (asynchronously) |
+| `predictive-maintenance-gold-pipeline` | silver_to_gold (fact table, then business tables), then the success email (and the Redshift load when enabled) | - |
 
 ```
-terraform output -raw start_pipeline_command   # prints the command; run it
+terraform output -raw start_batch_pipeline_command     # prints the command; run it
+terraform output -raw start_stream_pipeline_command
 ```
 
-Or open Step Functions in the console, choose `predictive-maintenance-pipeline`, and press Start execution
-(input can be `{}`). The graph view shows each step turning green. A failed data quality check fails the
-Glue job, the execution goes red, and you get a "FAILED" email with the cause.
+Or open Step Functions in the console and press Start execution (input `{}`). To run a pipeline without it starting
+gold, use the input `{"trigger_gold": false}` (the Jenkins smoke test does, then runs gold once and waits for it).
+A failed data quality check fails the Glue job, the execution goes red and you get a "FAILED" email with the cause.
+Stream and batch send an email only when they fail; gold sends the success email.
 
-To run the daily schedule, set `schedule_enabled = true` in `terraform.tfvars` and apply. Turn it off again afterwards.
+**First run on an empty lake:** gold needs both silver reading tables, so run the batch pipeline and the stream
+pipeline once (the stream pipeline needs readings in `bronze/readings_stream/`: run `replay.py` first) before gold.
+
+To run the schedules, set `stream_schedule_enabled` / `batch_schedule_enabled = true` in `terraform.tfvars` and apply.
+Turn them off again afterwards.
 
 Running the pieces by hand (each takes a minute or two; add `--region eu-west-2` if your default differs):
 
 ```
-aws glue start-job-run --job-name predictive-maintenance-bronze-to-silver --profile ismaeel_sso_session
-aws glue start-crawler --name predictive-maintenance-silver-crawler --profile ismaeel_sso_session
+aws lambda invoke --function-name predictive-maintenance-api-extractor --profile ismaeel_sso_session out.json
+aws glue start-job-run --job-name predictive-maintenance-batch-to-silver --profile ismaeel_sso_session
+aws glue start-job-run --job-name predictive-maintenance-stream-to-silver --profile ismaeel_sso_session
 aws glue start-job-run --job-name predictive-maintenance-silver-to-gold --profile ismaeel_sso_session
 ```
 
-The bronze crawler is not part of the state machine: it only catalogues bronze data for exploring in Athena.
+The bronze crawler is not part of any state machine: it only catalogues bronze data for exploring in Athena.
 
-**Expected job result** (after one full replay): 8,000 batch rows + 1,000 stream rows = 9,000 silver rows,
-0 duplicates removed (replaying twice would remove 1,000), status passed, and a `labels_consistent`
-warning for 26 rows (24 batch, 2 stream). The quality reports are in `s3://<bucket>/quality/bronze_to_silver/` and `quality/silver_to_gold/`.
+The maintenance API is real HTTP: `terraform output api_base_url`. Its routes need an AWS signature, so a browser gets
+"Forbidden"; the extractor Lambda signs its calls. Its data is synthetic and generated by
+`python scripts/generate_api_data.py` (seeded, so it is the same every time).
+
+**Expected job result** (after one full replay): 8,000 batch rows in `silver/readings_batch` and 1,000 stream rows in
+`silver/readings_stream`, 9,000 in `fact_readings`, status passed, and a `labels_consistent` warning for 26 rows
+(24 batch, 2 stream). Replaying the stream twice removes 1,000 duplicates in the stream job. The quality reports are in
+`s3://<bucket>/quality/batch_to_silver/`, `quality/stream_to_silver/` and `quality/silver_to_gold/`.
 
 **In Athena:** workgroup `predictive-maintenance-workgroup`, gold database `predictive_maintenance_gold`
-(nine tables) and silver database `predictive_maintenance_silver`. Each gold table has a saved query named `gold_<table>`.
+(ten tables: `fact_readings` and nine business tables) and silver database `predictive_maintenance_silver`. Each gold table has a saved query named `gold_<table>`.
 Results from the local run on this data (the gold tables hold these):
 
 - Failure rate for torque over 60 Nm is about 41%, against a baseline of 3.4%
@@ -114,53 +138,73 @@ TOOL_WEAR_HIGH 73, TORQUE_HIGH 21, RPM_HIGH 24, HEAT_DISSIPATION 11, POWER_OUT_O
 python scripts/verify_deployment.py --bucket <bucket> --profile <sso_profile>
 ```
 
-Read-only. Checks the data in S3, the latest quality report, the silver and gold tables, a row count in Athena, the last
-Step Functions run, the IoT rules and Firehose, the alarms and dashboard, the confirmed email subscription, and the
+Read-only. Checks the data in S3 (CSV files and API extracts), the latest quality report of each pipeline, the silver and gold
+tables, a row count in Athena, the last run of each of the three state machines, the IoT rules and Firehose, the alarms and dashboard, the confirmed email subscription, and the
 security claims (KMS encryption, public access blocked, key rotation). Prints OK, WARN or FAIL for each and exits 1
-if anything fails. Run it the morning of the presentation.
+if anything fails. Run it the morning of the presentation. With Redshift enabled, add
+`--redshift-workgroup <name> --redshift-secret-arn <arn>` (from `terraform output`) to check the warehouse row count too.
 
 ## Medallion layers
 
 | Layer | Where | Contents | Built by |
 |---|---|---|---|
-| Bronze | `s3://<bucket>/bronze/`, database `..._bronze` | data exactly as it arrived, never edited | Firehose (stream), Terraform upload (batch) |
-| Silver | `silver/`, database `..._silver` | merged, de-duplicated, validated, typed Parquet | `bronze_to_silver.py` + silver crawler |
-| Gold | `gold/`, database `..._gold` | aggregated tables for dashboards | `silver_to_gold.py` (Athena CTAS) |
+| Bronze | `s3://<bucket>/bronze/`, database `..._bronze` | data exactly as it arrived, never edited | Firehose (stream), Terraform upload (CSV files), extractor Lambda (API) |
+| Silver | `silver/`, database `..._silver` | validated, typed Parquet. One reading table per pipeline, plus machines, work orders, thresholds | `stream_to_silver.py`, `batch_to_silver.py` and their crawlers |
+| Gold | `gold/`, database `..._gold` | the conformed fact table and the aggregated tables for dashboards | `silver_to_gold.py` (Athena CTAS) |
 
-To add a gold table, add a SQL file to `gold_models/` (a SELECT over `${database}.readings` and the other silver tables, named
-`NN_table_name.sql`). Terraform uploads it, the gold job builds it, and it gets a saved query. The same files are tested
-against the silver output in `tests/test_queries.py`.
+The stream is a micro-batch medallion: Firehose lands a new file in bronze every 60 seconds and the stream pipeline
+turns the accumulated files into silver. Anything that must react in seconds (the six alert rules) bypasses the layers
+and runs inside IoT Core. A streaming engine (Spark Structured Streaming, Flink) would be the next step if readings had to
+reach silver continuously.
 
-## Is Redshift the right fit?
+To add a gold table, add a SQL file to `gold_models/` named `NN_table_name.sql` (a SELECT over `${gold_database}.fact_readings`,
+`${database}.machines` and the other tables; `${database}` is the silver database). Terraform uploads it, the gold job builds
+it, and it gets a saved query. Models are built in file-name order, so `00_fact_readings.sql` always runs first. The same files
+are tested against the silver output in `tests/test_queries.py`.
 
-Not deployed. The data is 9,000 rows, Athena queries it serverlessly and charges per query, and Redshift adds a warehouse to
-run, secure and pay for. It would make sense when most of these are true:
+## Redshift Serverless (optional serving layer)
 
-- hundreds of GB or more in gold, joined and aggregated repeatedly
-- many people querying at once, and dashboards that must answer in about a second
-- repeated heavy joins that benefit from distribution keys, materialized views or result caching
-- a need to share data between teams or accounts, or workload isolation
+Set `enable_redshift = true` in `deployment.auto.tfvars`, commit and push (Jenkins applies it), or run `terraform apply`.
 
-If it were adopted, gold would stay in S3 as Parquet, Redshift Serverless would read it through Spectrum (or `COPY` it in),
-and QuickSight would point at Redshift instead of Athena. Nothing upstream would change. Check current Redshift Serverless
-pricing before quoting a cost.
+- Why: Athena is serverless and fine for the pipeline and ad hoc work, but dashboards and many concurrent users want a
+  warehouse that answers repeated queries quickly, supports permissions per user and group, and can be shared between teams.
+  Redshift Serverless gives that without managing a cluster, and it pauses when idle.
+- How it is loaded: after `silver_to_gold`, the gold state machine runs `CREATE EXTERNAL SCHEMA gold_lake` (Redshift Spectrum
+  over the gold Glue database) and then, in one transaction, drops and recreates `gold.<table>` as a copy of each gold table.
+  Readers never see a half-loaded warehouse. The state machine calls the Redshift Data API, so nothing connects over the network.
+- Security: the workgroup is private (no inbound rules, not publicly accessible). The admin password is generated by Redshift and
+  held in Secrets Manager, never in code. The Spectrum role can only read `gold/*`.
+- Check it: `python scripts/verify_deployment.py ... --redshift-workgroup <name> --redshift-secret-arn <arn>`, or use the Redshift
+  query editor v2 with the secret.
+- Not done (a known limitation): the loader signs in as the admin user. A production setup would use a dedicated load user with
+  its own secret, plus per-group grants for analysts. QuickSight stays on Athena by default; pointing it at Redshift needs a
+  VPC connection or a public endpoint, which this stack deliberately does not open.
 
-## Moving an existing deployment from the old layout (raw and curated)
+## Moving an existing deployment from the single pipeline to this layout
 
-This restructure renames S3 prefixes, databases, crawlers and jobs, so the plan shows resources being replaced and
-Jenkins will stop at the approval step (it destroys things). Review, then approve. Afterwards:
+Do it in two steps so a problem is easy to find.
+
+**Step 1: the pipeline split** (`enable_redshift = false`). Push the change. The Terraform plan replaces the old job, crawler and
+state machine (`bronze-to-silver`, `silver-crawler`, `predictive-maintenance-pipeline`) and the two EventBridge
+resources, so Jenkins stops at the **Approve** step because it destroys things: read the summary, then Apply. The Smoke test
+then runs batch, stream and gold in turn.
+
+One-off cleanup afterwards, because the old silver tables stay in the Data Catalog:
 
 ```
-aws s3 sync s3://<bucket>/raw/readings_stream s3://<bucket>/bronze/readings_stream    # keep the streamed data (or just replay again)
-aws s3 rm s3://<bucket>/raw/ --recursive
-aws s3 rm s3://<bucket>/curated/ --recursive
+aws glue delete-table --database-name predictive_maintenance_silver --name readings --profile ismaeel_sso_session
+aws glue delete-table --database-name predictive_maintenance_silver --name maintenance_schedule --profile ismaeel_sso_session
 ```
 
-Then start the pipeline once so silver and gold are built.
+(`verify_deployment.py` warns until they are gone.) The old files under `silver/readings/` and `silver/maintenance_schedule/` are
+removed by the first batch run.
+
+**Step 2: Redshift.** Set `enable_redshift = true`, push, approve the plan (it adds, destroys nothing), and run the gold pipeline
+once more. Redshift takes a few minutes to create.
 
 ## Shutting down for the night
 
-Nothing in the stack starts by itself while the daily schedule is off (the default). To confirm, and to stop anything running:
+Nothing in the stack starts by itself while the two schedules are off (the default). To confirm, and to stop anything running:
 
 ```
 python scripts/overnight_check.py --bucket <bucket> --profile <sso_profile>           # report only
@@ -183,6 +227,11 @@ I cannot deploy from the sandbox. The job logic and all SQL are tested locally o
 (including on older pandas and pyarrow), and the Terraform is formatted, parsed and cross-checked.
 What remains unproven is how AWS behaves:
 
+- **The new Lambda zips and API Gateway.** `terraform init` adds the `archive` provider to `.terraform.lock.hcl` the first time:
+  commit the updated lock file. The API's IAM authorisation and the extractor's SigV4 signing are tested locally with fakes,
+  not against API Gateway.
+- **Redshift.** The external schema, the Data API calls and the managed admin secret are unproven until the first run with
+  `enable_redshift = true`.
 - **`--library-set analytics`** supplying pandas and pyarrow to the Python shell job. If the job fails on an
   import, the fallback is `"--additional-python-modules" = "pandas,pyarrow"` in `modules/glue-job/main.tf`.
 - Python shell job size: set to 1 DPU. 0.0625 may also work, but pandas plus pyarrow is a tight fit in memory.
@@ -197,10 +246,12 @@ What remains unproven is how AWS behaves:
   so a client could send query results to another location or skip encryption. A production setup would use a second,
   enforced workgroup for analysts and keep this one for the pipeline.
 - SNS topic is not KMS-encrypted (CloudWatch alarms cannot publish to topics using the AWS managed key)
-- Both jobs do a full refresh each run. At scale this becomes overwrite-by-partition or incremental.
+- The silver jobs and the gold job do a full refresh each run. At scale this becomes overwrite-by-partition or incremental.
 - Firehose partitions by arrival time; silver partitions by event time
 - Glue's AWS managed policy is broader than ideal; data access is scoped separately
-- The state machine has no CloudWatch logging (execution history in the console is the audit trail)
+- Stream and batch start gold without waiting for it, so a gold failure does not fail the pipeline that started it (it sends its own email).
+  Two pipelines finishing together start two gold runs; the second waits and retries while the first holds the Glue job.
+- The state machines have no CloudWatch logging (execution history in the console is the audit trail)
 - Glue Data Quality (managed DQDL rulesets) is not used. Checks run inside the job so they can gate the pipeline.
 
 ## CI/CD with Jenkins and GitHub
@@ -216,7 +267,7 @@ The `Jenkinsfile` runs on every push:
 | Terraform plan | plan plus a one-line summary (adds, changes, destroys) | every branch |
 | Approve | a person reads the summary and clicks Apply. **Skipped automatically when the plan destroys nothing**; any destroy, or the `REQUIRE_APPROVAL` build parameter, makes it wait | `main` only |
 | Terraform apply | applies the exact plan that was approved | `main` only |
-| Smoke test | runs the real Step Functions pipeline and fails the build if it, or its data quality checks, fail | `main` only |
+| Smoke test | runs the real batch and stream pipelines, then gold, and fails the build if any of them, or their data quality checks, fail | `main` only |
 
 Builds start by themselves: Jenkins checks GitHub for new commits every 2 minutes (`pollSCM` in the Jenkinsfile; it
 applies from the first build that loads the file). Unattended applies are limited to plans that destroy nothing.

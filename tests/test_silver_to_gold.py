@@ -66,11 +66,12 @@ def test_bad_model_file_names_are_rejected():
 
 def test_every_model_in_the_repo_has_a_valid_table_name():
     names = [sg.table_name(f.name) for f in MODELS.glob("*.sql")]
-    assert len(names) == len(set(names)) >= 9
+    assert len(names) == len(set(names)) == 10      # the fact table and nine business tables
 
 
-def test_render_fills_in_the_silver_database_and_strips_the_semicolon():
-    assert sg.render("SELECT 1 FROM ${database}.readings;\n", "pm_silver") == "SELECT 1 FROM pm_silver.readings"
+def test_render_fills_in_both_databases_and_strips_the_semicolon():
+    sql = "SELECT 1 FROM ${gold_database}.fact_readings f JOIN ${database}.machines m ON 1=1;\n"
+    assert sg.render(sql, "pm_silver", "pm_gold") == "SELECT 1 FROM pm_gold.fact_readings f JOIN pm_silver.machines m ON 1=1"
 
 
 def test_each_model_is_dropped_then_rebuilt_in_the_workgroup(s3):
@@ -82,8 +83,17 @@ def test_each_model_is_dropped_then_rebuilt_in_the_workgroup(s3):
     first_drop = next(i for i, s in enumerate(sqls) if s.startswith("DROP TABLE IF EXISTS pm_gold.failure_rate_by_torque_band"))
     assert sqls[first_drop + 1].startswith("CREATE TABLE pm_gold.failure_rate_by_torque_band WITH")
     assert "external_location = 's3://b/gold/failure_rate_by_torque_band/'" in sqls[first_drop + 1]
-    assert "FROM pm_silver.readings" in sqls[first_drop + 1]
-    assert "${database}" not in "".join(sqls)
+    assert "FROM pm_gold.fact_readings" in sqls[first_drop + 1]
+    assert "${database}" not in "".join(sqls) and "${gold_database}" not in "".join(sqls)
+
+
+def test_the_fact_table_is_built_first_and_merges_both_silver_tables(s3):
+    athena = FakeAthena()
+    sg.run(s3, athena, BUCKET, "pm_silver", "pm_gold", "wg", sleep=lambda t: None)
+    creates = [s for s, _ in athena.statements if s.startswith("CREATE TABLE")]
+    assert creates[0].startswith("CREATE TABLE pm_gold.fact_readings WITH")
+    assert "pm_silver.readings_batch" in creates[0] and "pm_silver.readings_stream" in creates[0]
+    assert all("pm_silver.readings_batch" not in c for c in creates[1:])
 
 
 def test_old_gold_files_are_cleared_before_the_rebuild(s3):

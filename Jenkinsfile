@@ -189,11 +189,19 @@ pipeline {
                 expression { return env.GIT_BRANCH in ['origin/main', 'main'] }
             }
             steps {
-                // Runs the real pipeline and fails the build if it, or its data quality checks, fail.
+                // Runs the real pipelines and fails the build if any of them, or their data quality checks, fail.
+                // Batch and stream run separately (as they do in production), each told not to start gold,
+                // then gold runs once on its own and the build waits for it.
                 sh '''
                     set -e
+                    for pipeline in batch stream; do
+                        "$PY" scripts/run_pipeline.py \
+                            --state-machine-arn "$(terraform output -raw ${pipeline}_pipeline_arn)" \
+                            --input '{"trigger_gold": false}' \
+                            --region "$AWS_REGION" --profile "$AWS_PROFILE"
+                    done
                     "$PY" scripts/run_pipeline.py \
-                        --state-machine-arn "$(terraform output -raw pipeline_arn)" \
+                        --state-machine-arn "$(terraform output -raw gold_pipeline_arn)" \
                         --region "$AWS_REGION" --profile "$AWS_PROFILE"
                 '''
             }

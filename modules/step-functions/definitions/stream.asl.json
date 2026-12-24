@@ -1,0 +1,168 @@
+{
+  "Comment": "STREAM pipeline: IoT readings in bronze -> silver (Glue) -> refresh the catalogue -> start gold. Only failures send an email.",
+  "StartAt": "StreamToSilver",
+  "States": {
+    "StreamToSilver": {
+      "Type": "Task",
+      "Comment": "Reads the micro-batches Firehose landed in bronze. Unreadable lines are skipped with a warning; a run with no new data succeeds.",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${silver_job}"
+      },
+      "ResultPath": "$.job",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "StartSilverCrawler"
+    },
+    "StartSilverCrawler": {
+      "Type": "Task",
+      "Comment": "Refreshes the silver catalogue so Athena sees the new partitions.",
+      "Resource": "arn:aws:states:::aws-sdk:glue:startCrawler",
+      "Parameters": {
+        "Name": "${crawler_name}"
+      },
+      "ResultPath": null,
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Glue.CrawlerRunningException"
+          ],
+          "IntervalSeconds": 30,
+          "MaxAttempts": 3,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "WaitForCrawler"
+    },
+    "WaitForCrawler": {
+      "Type": "Wait",
+      "Seconds": 20,
+      "Next": "GetCrawlerState"
+    },
+    "GetCrawlerState": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::aws-sdk:glue:getCrawler",
+      "Parameters": {
+        "Name": "${crawler_name}"
+      },
+      "ResultPath": "$.crawler",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "IsCrawlerFinished"
+    },
+    "IsCrawlerFinished": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.crawler.Crawler.State",
+          "StringEquals": "READY",
+          "Next": "DidCrawlSucceed"
+        }
+      ],
+      "Default": "WaitForCrawler"
+    },
+    "DidCrawlSucceed": {
+      "Type": "Choice",
+      "Choices": [
+        {
+          "Variable": "$.crawler.Crawler.LastCrawl.Status",
+          "StringEquals": "FAILED",
+          "Next": "CrawlerFailed"
+        }
+      ],
+      "Default": "ShouldRunGold"
+    },
+    "CrawlerFailed": {
+      "Type": "Pass",
+      "Result": {
+        "Error": "CrawlerFailed",
+        "Cause": "The silver crawler finished with status FAILED"
+      },
+      "ResultPath": "$.error",
+      "Next": "NotifyFailure"
+    },
+    "ShouldRunGold": {
+      "Type": "Choice",
+      "Comment": "Gold is rebuilt after every run unless the caller passes {\"trigger_gold\": false} (the CI smoke test does, then runs gold once).",
+      "Choices": [
+        {
+          "And": [
+            {
+              "Variable": "$.trigger_gold",
+              "IsPresent": true
+            },
+            {
+              "Variable": "$.trigger_gold",
+              "BooleanEquals": false
+            }
+          ],
+          "Next": "Done"
+        }
+      ],
+      "Default": "StartGold"
+    },
+    "StartGold": {
+      "Type": "Task",
+      "Comment": "Starts the gold state machine and does not wait: the two pipelines stay separate, gold is the shared step.",
+      "Resource": "arn:aws:states:::states:startExecution",
+      "Parameters": {
+        "StateMachineArn": "${gold_state_machine_arn}",
+        "Input": {
+          "triggered_by.$": "$$.Execution.Name"
+        }
+      },
+      "ResultPath": "$.gold",
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "Done"
+    },
+    "Done": {
+      "Type": "Succeed"
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Subject": "${pipeline_label} pipeline FAILED",
+        "Message.$": "States.Format('${pipeline_label} pipeline failed. Error: {}. Cause: {}. Execution: {}', $.error.Error, $.error.Cause, $$.Execution.Name)"
+      },
+      "Next": "PipelineFailed"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PipelineFailed",
+      "Cause": "A step failed. See the notification email and the execution history."
+    }
+  }
+}

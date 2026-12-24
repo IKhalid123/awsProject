@@ -1,12 +1,9 @@
-resource "aws_sfn_state_machine" "pipeline" {
+# One state machine. The definition file decides which pipeline it is (stream, batch or gold);
+# the names of the jobs, crawler and so on are filled into the template.
+resource "aws_sfn_state_machine" "this" {
   name     = var.name
   role_arn = var.role_arn
   type     = "STANDARD"
 
-  definition = templatefile("${path.module}/definition.asl.json", {
-    bronze_to_silver_job = var.bronze_to_silver_job
-    silver_to_gold_job   = var.silver_to_gold_job
-    crawler_name         = var.crawler_name
-    topic_arn            = var.sns_topic_arn
-  })
+  definition = templatefile("${path.module}/definitions/${var.definition_file}", var.definition_vars)
 }

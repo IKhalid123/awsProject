@@ -1,0 +1,60 @@
+{
+  "Comment": "GOLD pipeline (shared): conformed fact table + business tables from both silver tables. Started by the stream and batch pipelines.",
+  "StartAt": "SilverToGold",
+  "States": {
+    "SilverToGold": {
+      "Type": "Task",
+      "Comment": "Builds the conformed fact table from both silver tables, then every business table (Athena CTAS). A failed model fails the job.",
+      "Resource": "arn:aws:states:::glue:startJobRun.sync",
+      "Parameters": {
+        "JobName": "${gold_job}"
+      },
+      "ResultPath": "$.gold",
+      "Retry": [
+        {
+          "ErrorEquals": [
+            "Glue.ConcurrentRunsExceededException"
+          ],
+          "IntervalSeconds": 60,
+          "MaxAttempts": 5,
+          "BackoffRate": 1.5
+        }
+      ],
+      "Catch": [
+        {
+          "ErrorEquals": [
+            "States.ALL"
+          ],
+          "ResultPath": "$.error",
+          "Next": "NotifyFailure"
+        }
+      ],
+      "Next": "NotifySuccess"
+    },
+    "NotifySuccess": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Subject": "Predictive maintenance gold layer refreshed",
+        "Message.$": "States.Format('Gold refreshed from the stream and batch silver tables in {} seconds. Execution: {}', $.gold.ExecutionTime, $$.Execution.Name)"
+      },
+      "End": true
+    },
+    "NotifyFailure": {
+      "Type": "Task",
+      "Resource": "arn:aws:states:::sns:publish",
+      "Parameters": {
+        "TopicArn": "${topic_arn}",
+        "Subject": "${pipeline_label} pipeline FAILED",
+        "Message.$": "States.Format('${pipeline_label} pipeline failed. Error: {}. Cause: {}. Execution: {}', $.error.Error, $.error.Cause, $$.Execution.Name)"
+      },
+      "Next": "PipelineFailed"
+    },
+    "PipelineFailed": {
+      "Type": "Fail",
+      "Error": "PipelineFailed",
+      "Cause": "A step failed. See the notification email and the execution history."
+    }
+  }
+}

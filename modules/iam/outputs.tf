@@ -19,3 +19,8 @@ output "sfn_role_arn" {
   value      = aws_iam_role.sfn.arn
   depends_on = [aws_iam_role_policy.sfn]
 }
+
+output "sfn_role_name" {
+  value      = aws_iam_role.sfn.name
+  depends_on = [aws_iam_role_policy.sfn]
+}

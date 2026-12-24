@@ -25,5 +25,5 @@ def test_there_is_one_workgroup_and_results_stay_encrypted_by_default():
 def test_gold_job_iam_and_saved_queries_all_use_the_workgroup():
     main = (ROOT / "main.tf").read_text()
     assert '"--WORKGROUP"       = module.athena.workgroup_name' in main
-    assert "athena_workgroup    = module.athena.workgroup_name" in main
+    assert "athena_workgroup       = module.athena.workgroup_name" in main
     assert "etl" not in re.sub(r"#.*", "", main).lower().replace("metric", "")
